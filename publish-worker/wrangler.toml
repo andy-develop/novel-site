@@ -1,4 +1,4 @@
-name = "novel-publisher-32"
+name = "novel-publisher-33"
 main = "index.js"
 compatibility_date = "2024-12-01"
 
@@ -7,4 +7,4 @@ binding = "R2_BUCKET"
 bucket_name = "novel-data"
 
 [vars]
-PUBLISH_KEY = "sic-pvk0ak5vdd"
+PUBLISH_KEY = "waf-pvk9d3rt"
