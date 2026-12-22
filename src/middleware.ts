@@ -9,11 +9,12 @@ import { dataStats } from './utils/data';
  * time limit (error 1102) notifications. Caching the rendered HTML in the
  * Workers Cache API means repeat crawler/reader hits cost ~0 CPU.
  *
- * Only complete 2xx HTML documents are stored. Redirects, 404s, API routes and
- * static assets are passed through untouched.
+ * Only complete HTML documents (2xx and 404) are stored. Redirects, API routes
+ * and static assets are passed through untouched.
  */
-const DEFAULT_SMAXAGE = 3_600; // 1 h — home/tag/book pages change as books publish
-const CHAPTER_SMAXAGE = 86_400; // 24 h — a chapter's HTML never changes once written
+const DEFAULT_SMAXAGE = 21_600; // 6 h — home/tag/book pages change as books publish
+const CHAPTER_SMAXAGE = 604_800; // 7 d — a chapter's HTML never changes once written
+const NOT_FOUND_SMAXAGE = 3_600; // 1 h — 404 pages; keeps junk crawler URLs from re-rendering
 const DEFAULT_SWR = 86_400;
 
 /**
@@ -61,12 +62,18 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const renderMs = Date.now() - startedAt;
 
   const type = res.headers.get('content-type') ?? '';
-  if (res.status !== 200 || !type.includes('text/html')) return res;
+  const isHtml = type.includes('text/html');
+  const cacheableStatus = res.status === 200 || res.status === 404;
+  if (!cacheableStatus || !isHtml) return res;
 
   const headers = new Headers();
   res.headers.forEach((value, name) => headers.set(name, value));
   // Chapter pages keep their browser policy; the edge TTL follows the path.
-  headers.set('Cache-Control', edgeCacheControl(res.headers.get('cache-control'), url.pathname));
+  if (res.status === 404) {
+    headers.set('Cache-Control', `public, max-age=0, s-maxage=${NOT_FOUND_SMAXAGE}, stale-while-revalidate=${DEFAULT_SWR}`);
+  } else {
+    headers.set('Cache-Control', edgeCacheControl(res.headers.get('cache-control'), url.pathname));
+  }
   const body = await res.arrayBuffer();
 
   // A truncated render (Astro streams, so a runtime error yields 200 + partial
@@ -84,7 +91,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     headers.set('X-Debug-Body-Kb', String(Math.round(body.byteLength / 1024)));
     headers.set('X-Debug-Books', `${dataStats.cache}:${dataStats.source}:${dataStats.fetchMs}ms:${Math.round(dataStats.bytes / 1024)}kb:map${dataStats.mapMs}ms`);
   }
-  const out = new Response(body, { status: 200, statusText: res.statusText, headers });
+  const out = new Response(body, { status: res.status, statusText: res.statusText, headers });
 
   if (complete && !debug) {
     try {
