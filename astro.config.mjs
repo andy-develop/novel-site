@@ -25,6 +25,10 @@ export default defineConfig({
     build: {
       rollupOptions: {
         external: ['cloudflare:workers'],
+        // Same banner the Cloudflare adapter injects, set explicitly so the
+        // Node adapter build (used by the bake workflow) produces identical
+        // client asset hashes to the deployed Cloudflare build.
+        output: { banner: 'globalThis.process ??= {}; globalThis.process.env ??= {};' },
       },
     },
   },
