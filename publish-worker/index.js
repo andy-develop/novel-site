@@ -12,9 +12,27 @@ export default {
     const key = url.searchParams.get("key");
 
     if (request.method === "GET") {
+      if (url.pathname.startsWith("/data/")) {
+        const key = decodeURIComponent(url.pathname.slice("/data/".length));
+        const obj = await env.R2_BUCKET.get(key);
+        if (!obj) return new Response("missing", { status: 404 });
+        return new Response(obj.body, {
+          headers: {
+            "content-type": (obj.httpMetadata && obj.httpMetadata.contentType) || "application/json",
+          },
+        });
+      }
       if (url.searchParams.get("list") !== null) {
-        const listed = await env.R2_BUCKET.list({ prefix: url.searchParams.get("list") || "", limit: 1000 });
-        return Response.json({ keys: listed.objects.map((o) => ({ key: o.key, size: o.size, uploaded: o.uploaded })) });
+        const listOpts = { prefix: url.searchParams.get("list") || "", limit: 1000 };
+        const cursor = url.searchParams.get("cursor");
+        if (cursor !== null) listOpts.cursor = cursor;
+        const listed = await env.R2_BUCKET.list(listOpts);
+        const truncated = Boolean(listed.truncated);
+        return Response.json({
+          keys: listed.objects.map((o) => ({ key: o.key, size: o.size, uploaded: o.uploaded })),
+          cursor: truncated ? listed.cursor ?? null : null,
+          truncated,
+        });
       }
       if (!key) return new Response("key required", { status: 400 });
       const head = await env.R2_BUCKET.head(key);
@@ -23,6 +41,36 @@ export default {
     }
 
     if (request.method === "PUT" || request.method === "POST") {
+      if (url.searchParams.get("batch") !== null) {
+        let parsed;
+        try {
+          parsed = await request.json();
+        } catch {
+          return Response.json({ ok: false, error: "invalid json" }, { status: 400 });
+        }
+        const items = parsed && parsed.items;
+        if (!Array.isArray(items) || items.length > 50) {
+          return Response.json({ ok: false, error: "invalid items" }, { status: 400 });
+        }
+        for (const item of items) {
+          if (!item || typeof item.key !== "string" || !item.key || typeof item.body !== "string") {
+            return Response.json({ ok: false, error: "invalid item" }, { status: 400 });
+          }
+        }
+        for (const item of items) {
+          try {
+            await env.R2_BUCKET.put(item.key, item.body, {
+              httpMetadata: {
+                contentType: item.contentType || "text/html; charset=utf-8",
+                cacheControl: item.cc || "public, max-age=0, s-maxage=604800",
+              },
+            });
+          } catch (e) {
+            return Response.json({ ok: false, key: item.key, error: String(e) }, { status: 500 });
+          }
+        }
+        return Response.json({ ok: true, count: items.length });
+      }
       if (!key) return new Response("key required", { status: 400 });
       const body = await request.arrayBuffer();
       const cc = url.searchParams.get("cc") || "public, max-age=31536000, immutable";

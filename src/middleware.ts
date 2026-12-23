@@ -1,5 +1,6 @@
 import { defineMiddleware } from 'astro:middleware';
-import { dataStats } from './utils/data';
+import { dataStats, getBakedHtml } from './utils/data';
+import { htmlKeyFor } from './utils/htmlKey';
 
 /**
  * Edge HTML cache.
@@ -56,6 +57,29 @@ export const onRequest = defineMiddleware(async (context, next) => {
     hit.headers.forEach((value, name) => headers.set(name, value));
     headers.set('X-Lyriq-Cache', 'hit');
     return new Response(hit.body, { status: hit.status, headers });
+  }
+
+  // Fast path: serve prebuilt static HTML from R2 without SSR rendering.
+  if (!debug) {
+    const htmlKey = htmlKeyFor(url.pathname);
+    if (htmlKey) {
+      const baked = await getBakedHtml(htmlKey);
+      if (baked) {
+        const headers = new Headers({
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': `public, max-age=0, s-maxage=${ttlForPath(url.pathname)}, stale-while-revalidate=${DEFAULT_SWR}`,
+          'X-Lyriq-Source': 'r2',
+          'X-Lyriq-Cache': 'miss',
+        });
+        const out = new Response(baked, { status: 200, headers });
+        try {
+          await cache!.put(key, out.clone());
+        } catch {
+          // A failed put must never break the response.
+        }
+        return out;
+      }
+    }
   }
 
   const res = await next();

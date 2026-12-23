@@ -4,6 +4,8 @@
  */
 
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -50,18 +52,59 @@ export interface ChapterData {
 const R2_PUBLIC = 'https://data.lyriq.space';
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
+// Node-only data sources used during bake-time SSR. In the Cloudflare Worker
+// runtime these are empty and behavior falls through to R2 / public URL.
+const DATA_DIR = (globalThis as any).process?.env?.LYRIQ_DATA_DIR || '';
+const DATA_PROXY = (globalThis as any).process?.env?.LYRIQ_DATA_PROXY || '';
+const DATA_PROXY_KEY = (globalThis as any).process?.env?.LYRIQ_DATA_KEY || '';
+
+function dataProxyUrl(key: string): string {
+  return `${DATA_PROXY}/data/${key}`;
+}
+
+function dataProxyHeaders(): Record<string, string> {
+  return { 'User-Agent': BROWSER_UA, 'x-publish-key': DATA_PROXY_KEY };
+}
+
+async function readLocalJson(key: string): Promise<any | null> {
+  try {
+    const text = await readFile(join(DATA_DIR, key), 'utf8');
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function getBucket(): R2Bucket | null {
   return (cfEnv as Record<string, any>).R2_BUCKET ?? null;
 }
 
 async function httpGetJson(url: string): Promise<any> {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': BROWSER_UA, 'Accept': '*/*' },
-  });
+  const isR2Url = url.startsWith(`${R2_PUBLIC}/`);
+  const key = isR2Url ? url.slice(R2_PUBLIC.length + 1) : null;
+
+  if (DATA_DIR && key !== null) {
+    // Local file source: a missing file is a hard miss, never a network call.
+    return await readLocalJson(key);
+  }
+
+  let targetUrl = url;
+  let headers: Record<string, string> = { 'User-Agent': BROWSER_UA, 'Accept': '*/*' };
+  let proxy = false;
+  if (DATA_PROXY && key !== null) {
+    targetUrl = dataProxyUrl(key);
+    headers = { ...headers, ...dataProxyHeaders() };
+    proxy = true;
+  }
+
+  const res = await fetch(targetUrl, { headers });
   if (res.ok) return res.json();
   // Some environments (Node dev behind Cloudflare) block undici fetch but allow curl.
   try {
-    const { stdout } = await execFileAsync('curl', ['-sL', '-A', BROWSER_UA, url], { maxBuffer: 20 * 1024 * 1024 });
+    const args = ['-sL', '-A', BROWSER_UA];
+    if (proxy) args.push('-H', `x-publish-key: ${DATA_PROXY_KEY}`);
+    args.push(targetUrl);
+    const { stdout } = await execFileAsync('curl', args, { maxBuffer: 20 * 1024 * 1024 });
     return JSON.parse(stdout);
   } catch {
     return null;
@@ -98,23 +141,18 @@ async function getJsonCached(
   let bytes = 0;
   let source: 'r2' | 'http' | 'miss' = 'miss';
 
-  const bucket = getBucket();
-  if (bucket) {
+  if (DATA_DIR) {
+    // Bake-time local data directory: never fall back to the network.
     try {
-      const obj = await bucket.get(key);
-      if (obj) {
-        bytes = obj.size;
-        text = await obj.text();
-        source = 'r2';
-      }
+      text = await readFile(join(DATA_DIR, key), 'utf8');
+      bytes = text.length;
+      source = 'http';
     } catch {
-      /* fall through */
+      return { data: null, source: 'miss', bytes: 0 };
     }
-  }
-
-  if (!text) {
+  } else if (DATA_PROXY) {
     try {
-      const res = await fetch(`${R2_PUBLIC}/${key}`, { headers: { 'User-Agent': BROWSER_UA } });
+      const res = await fetch(dataProxyUrl(key), { headers: dataProxyHeaders() });
       if (res.ok) {
         text = await res.text();
         bytes = text.length;
@@ -122,6 +160,33 @@ async function getJsonCached(
       }
     } catch {
       /* fall through */
+    }
+  } else {
+    const bucket = getBucket();
+    if (bucket) {
+      try {
+        const obj = await bucket.get(key);
+        if (obj) {
+          bytes = obj.size;
+          text = await obj.text();
+          source = 'r2';
+        }
+      } catch {
+        /* fall through */
+      }
+    }
+
+    if (!text) {
+      try {
+        const res = await fetch(`${R2_PUBLIC}/${key}`, { headers: { 'User-Agent': BROWSER_UA } });
+        if (res.ok) {
+          text = await res.text();
+          bytes = text.length;
+          source = 'http';
+        }
+      } catch {
+        /* fall through */
+      }
     }
   }
 
@@ -344,6 +409,12 @@ export type CharactersFile = Record<string, CharacterEntry>;
 export async function getCharacters(bookId: number): Promise<CharactersFile | null> {
   const bucket = getBucket();
   const key = `characters_${bookId}.json`;
+  if (DATA_DIR) {
+    return await readLocalJson(key);
+  }
+  if (DATA_PROXY) {
+    return await httpGetJson(`${R2_PUBLIC}/${key}`);
+  }
   if (bucket) {
     try {
       const obj = await bucket.get(key);
@@ -351,6 +422,21 @@ export async function getCharacters(bookId: number): Promise<CharactersFile | nu
     } catch { /* fall through */ }
   }
   return await httpGetJson(`${R2_PUBLIC}/${key}`);
+}
+
+/* ---------- Prebuilt HTML ---------- */
+
+/** Read baked static HTML from R2; returns null when missing or on any error. */
+export async function getBakedHtml(key: string): Promise<string | null> {
+  const bucket = getBucket();
+  if (!bucket) return null;
+  try {
+    const obj = await bucket.get(key);
+    if (!obj) return null;
+    return await obj.text();
+  } catch {
+    return null;
+  }
 }
 
 /* ---------- Tag display names ---------- */

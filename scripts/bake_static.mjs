@@ -1,0 +1,478 @@
+#!/usr/bin/env node
+// Bake SSR pages into static HTML and upload them to the temporary R2 writer worker.
+// Usage:
+//   node scripts/bake_static.mjs --publisher <url> --key <publish-key> [options]
+
+const PUBLIC_ORIGIN = 'https://lyriq.top';
+const RENDER_TIMEOUT_MS = 30_000;
+const RENDER_ATTEMPTS = 3;
+const UPLOAD_RETRIES = 3;
+const UPLOAD_BACKOFF_MS = 2_000;
+
+function usage() {
+  return [
+    'Usage: node scripts/bake_static.mjs --publisher <url> --key <key> [options]',
+    '  --mode full|incremental  (default incremental)',
+    '  --base <url>             (default http://127.0.0.1:4321)',
+    '  --publisher <url>        (required)',
+    '  --key <publish-key>      (required)',
+    '  --concurrency <n>        (default 8)',
+    '  --batch <n>              (default 20)',
+    '  --dry                    render but do not upload',
+    '  --max-pages <n>          optional cap for testing',
+  ].join('\n');
+}
+
+function parseArgs(argv) {
+  const opts = {
+    mode: 'incremental',
+    base: 'http://127.0.0.1:4321',
+    publisher: null,
+    key: null,
+    concurrency: 8,
+    batch: 20,
+    dry: false,
+    maxPages: null,
+  };
+
+  const takeValue = (i, flag, inline) => {
+    if (inline !== undefined) return [inline, i];
+    if (i + 1 >= argv.length) throw new Error(`missing value for ${flag}`);
+    return [argv[i + 1], i + 1];
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const raw = argv[i];
+    const eq = raw.indexOf('=');
+    const flag = eq >= 0 ? raw.slice(0, eq) : raw;
+    const inline = eq >= 0 ? raw.slice(eq + 1) : undefined;
+
+    if (flag === '--dry') {
+      opts.dry = true;
+      continue;
+    }
+
+    if (flag === '--mode') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.mode = v;
+      i = ni;
+    } else if (flag === '--base') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.base = v;
+      i = ni;
+    } else if (flag === '--publisher') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.publisher = v;
+      i = ni;
+    } else if (flag === '--key') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.key = v;
+      i = ni;
+    } else if (flag === '--concurrency') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.concurrency = Number(v);
+      i = ni;
+    } else if (flag === '--batch') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.batch = Number(v);
+      i = ni;
+    } else if (flag === '--max-pages') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.maxPages = Number(v);
+      i = ni;
+    } else {
+      throw new Error(`unknown argument: ${raw}`);
+    }
+  }
+
+  if (opts.mode !== 'full' && opts.mode !== 'incremental') {
+    throw new Error(`invalid --mode: ${opts.mode}`);
+  }
+  if (!opts.publisher) throw new Error('--publisher is required');
+  if (!opts.key) throw new Error('--key is required');
+  if (!Number.isInteger(opts.concurrency) || opts.concurrency < 1) {
+    throw new Error('--concurrency must be a positive integer');
+  }
+  if (!Number.isInteger(opts.batch) || opts.batch < 1) {
+    throw new Error('--batch must be a positive integer');
+  }
+  if (opts.maxPages !== null && (!Number.isInteger(opts.maxPages) || opts.maxPages < 0)) {
+    throw new Error('--max-pages must be a non-negative integer');
+  }
+
+  return opts;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function timedFetch(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    return { status: res.status, ok: res.ok, headers: res.headers, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeXmlEntities(s) {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function extractLocs(xml) {
+  const locs = [];
+  const re = /<loc>\s*([\s\S]*?)\s*<\/loc>/gi;
+  let match;
+  while ((match = re.exec(xml)) !== null) {
+    locs.push(decodeXmlEntities(match[1].trim()));
+  }
+  return locs;
+}
+
+async function fetchSitemapText(url, label) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await timedFetch(
+        url,
+        { headers: { Accept: 'application/xml,text/xml,*/*' } },
+        60_000,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`${label} returned status ${res.status}`);
+      }
+      return res.text;
+    } catch (err) {
+      lastError = err;
+      if (attempt < 2) await sleep(1_000);
+    }
+  }
+  throw lastError;
+}
+
+async function discoverPaths(baseUrl) {
+  const indexUrl = `${baseUrl}/sitemap.xml`;
+  const indexXml = await fetchSitemapText(indexUrl, 'sitemap index');
+  const indexLocs = extractLocs(indexXml);
+
+  let locs = indexLocs;
+  if (/<sitemapindex\b/i.test(indexXml)) {
+    const shardLocs = [];
+    for (const loc of indexLocs) {
+      const shardUrl = new URL(loc, `${baseUrl}/`).toString();
+      const shardXml = await fetchSitemapText(shardUrl, `sitemap shard ${shardUrl}`);
+      shardLocs.push(...extractLocs(shardXml));
+    }
+    locs = shardLocs;
+  }
+
+  const paths = new Set();
+  for (const loc of locs) {
+    try {
+      const pathname = new URL(loc).pathname;
+      if (pathname === '/' || pathname.startsWith('/tag/') || pathname.startsWith('/novel/')) {
+        paths.add(pathname);
+      }
+    } catch {
+      // Ignore malformed <loc> values.
+    }
+  }
+  return Array.from(paths).sort();
+}
+
+function pathToKey(pathname) {
+  let p = pathname;
+  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
+
+  if (p === '/') return 'html/index.html';
+
+  const book = /^\/novel\/([A-Za-z0-9._-]+)$/.exec(p);
+  if (book) return `html/novel/${book[1]}.html`;
+
+  const chapter = /^\/novel\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.exec(p);
+  if (chapter) return `html/novel/${chapter[1]}/${chapter[2]}.html`;
+
+  const tag = /^\/tag\/([A-Za-z0-9._-]+)$/.exec(p);
+  if (tag) return `html/tag/${tag[1]}.html`;
+
+  return null;
+}
+
+function isBookPage(pathname) {
+  if (!pathname.startsWith('/novel/')) return false;
+  const segments = pathname.split('/').filter(Boolean);
+  return segments.length === 2;
+}
+
+function isAlwaysRebaked(pathname) {
+  return pathname === '/' || pathname.startsWith('/tag/') || isBookPage(pathname);
+}
+
+async function listExistingKeys(publisherUrl, key) {
+  const existing = new Set();
+  let cursor = null;
+
+  for (;;) {
+    const params = new URLSearchParams();
+    params.set('list', 'html/');
+    if (cursor !== null) params.set('cursor', cursor);
+    const url = `${publisherUrl}/?${params.toString()}`;
+
+    const res = await timedFetch(
+      url,
+      { method: 'GET', headers: { 'x-publish-key': key } },
+      60_000,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`publisher list failed status=${res.status} body=${res.text.slice(0, 500)}`);
+    }
+
+    let data;
+    try {
+      data = JSON.parse(res.text);
+    } catch {
+      throw new Error(`publisher list returned invalid JSON: ${res.text.slice(0, 500)}`);
+    }
+    if (!data || !Array.isArray(data.keys)) {
+      throw new Error('publisher list response missing keys array');
+    }
+
+    for (const entry of data.keys) {
+      if (entry && typeof entry.key === 'string') existing.add(entry.key);
+    }
+
+    if (!data.truncated) break;
+    if (!data.cursor) throw new Error('publisher list truncated without cursor');
+    cursor = data.cursor;
+  }
+
+  return existing;
+}
+
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+
+  async function worker() {
+    for (;;) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+async function renderPath(baseUrl, baseOrigin, pathname) {
+  const url = `${baseUrl}${pathname}`;
+  let lastError;
+
+  for (let attempt = 0; attempt < RENDER_ATTEMPTS; attempt++) {
+    let res;
+    try {
+      res = await timedFetch(
+        url,
+        { headers: { Accept: 'text/html' } },
+        RENDER_TIMEOUT_MS,
+      );
+    } catch (err) {
+      lastError = err;
+      if (attempt < RENDER_ATTEMPTS - 1) {
+        await sleep(1_000);
+        continue;
+      }
+      throw new Error(`network error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (res.status !== 200) {
+      lastError = new Error(`status=${res.status}`);
+      if (attempt < RENDER_ATTEMPTS - 1) {
+        await sleep(1_000);
+        continue;
+      }
+      throw new Error(`render failed status=${res.status}`);
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('text/html')) {
+      throw new Error(`invalid content-type=${contentType}`);
+    }
+
+    const byteLength = Buffer.byteLength(res.text, 'utf8');
+    if (byteLength <= 2000) {
+      throw new Error(`response body too small (${byteLength} bytes)`);
+    }
+
+    return res.text.split(baseOrigin).join(PUBLIC_ORIGIN);
+  }
+
+  throw lastError || new Error('render failed');
+}
+
+async function uploadBatch(publisherUrl, key, items) {
+  let firstFailure = null;
+
+  for (let attempt = 0; attempt <= UPLOAD_RETRIES; attempt++) {
+    let res;
+    try {
+      res = await timedFetch(
+        `${publisherUrl}/?batch=1`,
+        {
+          method: 'POST',
+          headers: {
+            'x-publish-key': key,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ items }),
+        },
+        120_000,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!firstFailure) firstFailure = { status: 'network', body: message };
+      if (attempt < UPLOAD_RETRIES) {
+        await sleep(UPLOAD_BACKOFF_MS);
+        continue;
+      }
+      break;
+    }
+
+    let data = null;
+    try {
+      data = JSON.parse(res.text);
+    } catch {
+      data = null;
+    }
+
+    const is2xx = res.status >= 200 && res.status < 300;
+    const okFalse = Boolean(data && data.ok === false);
+    if (is2xx && !okFalse) return true;
+
+    if (!firstFailure) {
+      firstFailure = { status: res.status, body: res.text };
+    }
+    if (attempt < UPLOAD_RETRIES) {
+      await sleep(UPLOAD_BACKOFF_MS);
+    }
+  }
+
+  const failure = firstFailure || { status: 'unknown', body: '' };
+  console.error(
+    `upload failed status=${failure.status} body=${String(failure.body).slice(0, 1000)}`,
+  );
+  return false;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const baseUrl = opts.base.replace(/\/+$/, '');
+  const baseOrigin = new URL(baseUrl).origin;
+  const publisherUrl = opts.publisher.replace(/\/+$/, '');
+
+  const sitemapPaths = await discoverPaths(baseUrl);
+
+  let jobs;
+  let skippedExisting = 0;
+
+  if (opts.mode === 'full') {
+    jobs = sitemapPaths.slice();
+  } else {
+    const existing = await listExistingKeys(publisherUrl, opts.key);
+    jobs = [];
+    for (const pathname of sitemapPaths) {
+      if (isAlwaysRebaked(pathname)) {
+        jobs.push(pathname);
+        continue;
+      }
+      const key = pathToKey(pathname);
+      if (key && existing.has(key)) {
+        skippedExisting++;
+      } else {
+        jobs.push(pathname);
+      }
+    }
+  }
+
+  if (opts.maxPages !== null && jobs.length > opts.maxPages) {
+    jobs = jobs.slice(0, opts.maxPages);
+  }
+
+  const total = jobs.length;
+  const chunks = [];
+  for (let i = 0; i < jobs.length; i += opts.batch) {
+    chunks.push(jobs.slice(i, i + opts.batch));
+  }
+
+  let uploaded = 0;
+  let renderedOk = 0;
+  let failed = 0;
+  let chunksDone = 0;
+
+  for (const chunk of chunks) {
+    const rendered = await mapWithConcurrency(chunk, opts.concurrency, async (pathname) => {
+      try {
+        const html = await renderPath(baseUrl, baseOrigin, pathname);
+        return { ok: true, pathname, html };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`render failed path=${pathname} error=${message}`);
+        return { ok: false, pathname, error: message };
+      }
+    });
+
+    const good = [];
+    for (const result of rendered) {
+      if (result.ok) {
+        good.push(result);
+        renderedOk++;
+      } else {
+        failed++;
+      }
+    }
+
+    if (!opts.dry && good.length > 0) {
+      const items = good.map((result) => ({
+        key: pathToKey(result.pathname),
+        body: result.html,
+        contentType: 'text/html; charset=utf-8',
+      }));
+      const ok = await uploadBatch(publisherUrl, opts.key, items);
+      if (ok) {
+        uploaded += items.length;
+      } else {
+        failed += items.length;
+      }
+    }
+
+    chunksDone++;
+    if (chunksDone % 20 === 0) {
+      console.log(
+        `progress chunks=${chunksDone}/${chunks.length} uploaded=${uploaded} failed=${failed}`,
+      );
+    }
+  }
+
+  console.log(
+    `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} failed=${failed}`,
+  );
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(`fatal: ${err && err.stack ? err.stack : String(err)}`);
+  console.error(usage());
+  process.exit(1);
+});
