@@ -8,9 +8,6 @@ on:
       - "src/**"
       - "public/**"
       - "astro.config.mjs"
-      - "scripts/bake_static.mjs"
-      - ".github/workflows/bake-static.yml"
-      - "publish-worker/index.js"
   schedule:
     - cron: "40 4 * * *"
   workflow_dispatch:

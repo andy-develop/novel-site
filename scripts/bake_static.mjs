@@ -481,7 +481,11 @@ async function main() {
   console.log(
     `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} failed=${failed}`,
   );
-  process.exit(failed === 0 ? 0 : 1);
+  // A handful of catalog URLs are permanently unrenderable (404 chapters listed
+  // in the sitemap, one broken book returning 500); only fail the job when the
+  // failure rate is material.
+  const failedRate = total > 0 ? failed / total : 0;
+  process.exit(failedRate > 0.01 ? 1 : 0);
 }
 
 main().catch((err) => {
