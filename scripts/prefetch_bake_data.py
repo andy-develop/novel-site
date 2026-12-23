@@ -1,172 +1,183 @@
 #!/usr/bin/env python3
-"""Pre-download R2 novel data JSONs for offline bake-time SSR.
+"""Pre-fetch R2 novel data JSONs for offline bake-time SSR.
 
-Uses the curl binary because node/python HTTP clients get Cloudflare-challenged
-on data.lyriq.space. Python 3 standard library only.
+Fetches through the temporary writer worker in bulk (up to 25 keys per request).
+Python 3 standard library only.
 """
 
 import argparse
 import json
 import os
-import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-BASE_URL = "https://data.lyriq.space"
-UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
-CURL_ARGS = [
-    "-fsSL",
-    "--compressed",
-    "-A",
-    UA,
-    "--max-time",
-    "60",
-    "--retry",
-    "2",
-]
 
-
-class Prefetcher:
-    def __init__(self, out_dir: Path, limit):
-        self.out = out_dir
-        self.limit = limit
+class Progress:
+    def __init__(self):
         self.lock = threading.Lock()
-        self.claimed = 0
-        self.total = 0
         self.skipped = 0
         self.downloaded = 0
-        self.failed_urls = []
+        self.failed = []
         self.completed = 0
+        self._next_milestone = 2000
 
-    def _claim(self) -> bool:
+    def add(self, status: str, count: int = 1, key: str = ""):
+        if count <= 0:
+            return
         with self.lock:
-            if self.limit is not None and self.claimed >= self.limit:
-                return False
-            self.claimed += 1
-            return True
-
-    def _record(self, status: str, url: str):
-        with self.lock:
-            self.total += 1
             if status == "downloaded":
-                self.downloaded += 1
+                self.downloaded += count
             elif status == "failed":
-                self.failed_urls.append(url)
+                if key:
+                    self.failed.append(key)
+                else:
+                    self.failed.extend([""] * count)
             else:
-                # skipped existing or optional missing (e.g. characters 404)
-                self.skipped += 1
-            self.completed += 1
-            if self.completed % 2000 == 0:
+                self.skipped += count
+            self.completed += count
+            if self.completed >= self._next_milestone:
                 print(
                     f"progress files={self.completed} downloaded={self.downloaded} "
-                    f"skipped={self.skipped} failed={len(self.failed_urls)}",
+                    f"skipped={self.skipped} failed={len(self.failed)}",
                     flush=True,
                 )
+                while self._next_milestone <= self.completed:
+                    self._next_milestone += 2000
 
-    def download(self, url: str, dest: Path, optional: bool = False) -> str:
-        """Download url to dest atomically. Returns downloaded/skipped/failed/missing."""
-        try:
-            if dest.exists() and dest.stat().st_size > 0:
-                self._record("skipped", url)
-                return "skipped"
-        except OSError:
-            pass
+    @property
+    def total(self) -> int:
+        return self.completed
 
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(
-            f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+
+class Client:
+    def __init__(self, proxy: str, key: str):
+        self.proxy = proxy.rstrip("/")
+        self.key = key
+
+    def _request(self, req: urllib.request.Request, timeout: int = 120) -> bytes:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def raw_get(self, key: str) -> bytes:
+        url = f"{self.proxy}/?raw={urllib.parse.quote(key, safe='')}"
+        req = urllib.request.Request(
+            url, headers={"x-publish-key": self.key}, method="GET"
         )
-        try:
-            proc = subprocess.run(
-                ["curl", *CURL_ARGS, "-o", str(tmp), "-w", "%{http_code}", url],
-                capture_output=True,
-                text=True,
-                timeout=240,
-            )
-            rc = proc.returncode
-            http_code = proc.stdout.strip()
-        except Exception as exc:  # noqa: BLE001 - keep prefetch resilient
-            rc = -1
-            http_code = ""
-            print(f"error {url}: {exc}", file=sys.stderr, flush=True)
+        return self._request(req)
 
-        if rc == 0 and tmp.exists() and tmp.stat().st_size > 0:
-            os.replace(tmp, dest)
-            self._record("downloaded", url)
-            return "downloaded"
+    def bulk_get(self, keys: list) -> dict:
+        url = f"{self.proxy}/?bulk=1"
+        body = json.dumps({"keys": keys}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "x-publish-key": self.key,
+                "content-type": "application/json",
+            },
+            method="POST",
+        )
+        data = json.loads(self._request(req).decode("utf-8"))
+        items = data.get("items")
+        if not isinstance(items, dict):
+            raise ValueError("bulk response missing items")
+        return items
 
+
+def atomic_write(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except Exception:
         try:
             if tmp.exists():
                 tmp.unlink()
         except OSError:
             pass
+        raise
 
-        if http_code == "404":
-            if optional:
-                self._record("missing", url)
-                return "missing"
-            self._record("failed", url)
-            return "failed"
 
-        # A file may exist but be zero-length; treat as failure and remove it.
-        if dest.exists() and dest.stat().st_size == 0:
-            try:
-                dest.unlink()
-            except OSError:
-                pass
+def exists_nonempty(path: Path) -> bool:
+    try:
+        return path.exists() and path.stat().st_size > 0
+    except OSError:
+        return False
 
-        self._record("failed", url)
-        return "failed"
 
-    def fetch_json(self, url: str, dest: Path) -> bool:
-        status = self.download(url, dest)
-        return status in ("downloaded", "skipped")
+def download_keys(
+    client: Client,
+    keys: list,
+    dest_for_key,
+    out_dir: Path,
+    bulk_size: int,
+    concurrency: int,
+    progress: Progress,
+    optional_missing: bool = False,
+):
+    """Bulk-download keys, skipping files that already exist and are non-empty."""
+    needed = []
+    for key in keys:
+        dest = dest_for_key(key)
+        if exists_nonempty(dest):
+            progress.add("skipped", 1)
+        else:
+            needed.append(key)
 
-    def process_book(self, book_id):
-        # Catalog
-        if not self._claim():
-            return
-        catalog_url = f"{BASE_URL}/catalog_{book_id}.json"
-        catalog_path = self.out / f"catalog_{book_id}.json"
-        if not self.fetch_json(catalog_url, catalog_path):
-            return
+    if not needed:
+        return
 
+    chunks = [needed[i : i + bulk_size] for i in range(0, len(needed), bulk_size)]
+
+    def handle_chunk(chunk):
         try:
-            with open(catalog_path, "r", encoding="utf-8") as f:
-                catalog = json.load(f)
-        except Exception as exc:  # noqa: BLE001
-            print(f"error parsing {catalog_path}: {exc}", file=sys.stderr, flush=True)
+            items = client.bulk_get(chunk)
+        except Exception as exc:  # noqa: BLE001 - keep prefetch resilient
+            print(f"error bulk {chunk[0]}..: {exc}", file=sys.stderr, flush=True)
+            for key in chunk:
+                progress.add("failed", 1, key)
             return
 
-        # Characters (404 is fine and not recorded as a failure)
-        if not self._claim():
-            return
-        chars_url = f"{BASE_URL}/characters_{book_id}.json"
-        chars_path = self.out / f"characters_{book_id}.json"
-        self.download(chars_url, chars_path, optional=True)
-
-        # Chapters
-        chapters = catalog.get("chapters") if isinstance(catalog, dict) else None
-        if not isinstance(chapters, list):
-            return
-        for ch in chapters:
-            if not isinstance(ch, dict) or ch.get("chapter_id") is None:
+        for key in chunk:
+            value = items.get(key)
+            if value is None:
+                if optional_missing:
+                    progress.add("skipped", 1)
+                else:
+                    progress.add("failed", 1, key)
                 continue
-            chapter_id = ch["chapter_id"]
-            if not self._claim():
-                return
-            chapter_url = f"{BASE_URL}/{book_id}/{chapter_id}.json"
-            chapter_path = self.out / str(book_id) / f"{chapter_id}.json"
-            self.download(chapter_url, chapter_path)
+            if not isinstance(value, str):
+                progress.add("failed", 1, key)
+                continue
+            dest = dest_for_key(key)
+            try:
+                atomic_write(dest, value.encode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                print(f"error writing {dest}: {exc}", file=sys.stderr, flush=True)
+                progress.add("failed", 1, key)
+                continue
+            progress.add("downloaded", 1)
+
+    workers = max(1, concurrency)
+    if workers == 1 or len(chunks) == 1:
+        for chunk in chunks:
+            handle_chunk(chunk)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(handle_chunk, chunks))
 
 
-def load_books(books_path: Path):
-    with open(books_path, "r", encoding="utf-8") as f:
+def load_books(path: Path):
+    with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if isinstance(data, list):
         return data
@@ -178,52 +189,56 @@ def load_books(books_path: Path):
     return []
 
 
+def resolve_key(key: str, out_dir: Path) -> Path:
+    return out_dir / key
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Pre-download R2 novel data JSONs for offline baking."
+        description="Pre-fetch R2 novel data JSONs for offline baking."
     )
+    parser.add_argument("--proxy", required=True, help="Writer worker base URL")
+    parser.add_argument("--key", required=True, help="Publish key")
     parser.add_argument(
         "--out",
         default=str(Path.home() / "novel-bake-data"),
         help="Output directory (default ~/novel-bake-data)",
     )
     parser.add_argument(
-        "--threads",
+        "--bulk",
         type=int,
-        default=16,
-        help="Number of concurrent download threads (default 16)",
+        default=25,
+        help="Keys per bulk request (default 25, max 25)",
     )
     parser.add_argument(
-        "--limit",
+        "--concurrency",
         type=int,
-        default=None,
-        help="Stop after N files (for testing)",
+        default=6,
+        help="Concurrent bulk requests (default 6)",
     )
     args = parser.parse_args()
 
+    bulk_size = max(1, min(25, args.bulk))
+    concurrency = max(1, args.concurrency)
     out_dir = Path(args.out).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    prefetcher = Prefetcher(out_dir, args.limit)
+    client = Client(args.proxy, args.key)
+    progress = Progress()
 
-    # Step 1: books.json
-    if not prefetcher._claim():
-        print(
-            f"prefetch done total=0 skipped=0 downloaded=0 failed=0",
-            flush=True,
-        )
-        return 0
-
-    books_url = f"{BASE_URL}/books.json"
+    # books.json
     books_path = out_dir / "books.json"
-    if not prefetcher.fetch_json(books_url, books_path):
-        print(f"error: failed to download {books_url}", file=sys.stderr, flush=True)
-        (out_dir / "failed.txt").write_text(
-            (books_url + "\n"), encoding="utf-8"
-        )
+    try:
+        books_bytes = client.raw_get("books.json")
+        atomic_write(books_path, books_bytes)
+        progress.add("downloaded", 1)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error fetching books.json: {exc}", file=sys.stderr, flush=True)
+        progress.add("failed", 1, "books.json")
+        (out_dir / "failed.txt").write_text("books.json\n", encoding="utf-8")
         print(
-            f"prefetch done total={prefetcher.total} skipped={prefetcher.skipped} "
-            f"downloaded={prefetcher.downloaded} failed={len(prefetcher.failed_urls)}",
+            f"prefetch done total={progress.total} skipped={progress.skipped} "
+            f"downloaded={progress.downloaded} failed={len(progress.failed)}",
             flush=True,
         )
         return 1
@@ -249,26 +264,89 @@ def main() -> int:
         if book_id_str in seen:
             continue
         seen.add(book_id_str)
-        english_ids.append(book_id)
+        english_ids.append(book_id_str)
 
-    threads = max(1, args.threads)
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        list(pool.map(prefetcher.process_book, english_ids))
+    # Phase 1: catalogs
+    catalog_keys = [f"catalog_{bid}.json" for bid in english_ids]
+    download_keys(
+        client,
+        catalog_keys,
+        lambda k: resolve_key(k, out_dir),
+        out_dir,
+        bulk_size,
+        concurrency,
+        progress,
+    )
 
+    # Phase 2: chapters from catalogs (including catalogs present from an earlier run)
+    chapter_keys = []
+    seen_chapters = set()
+    for bid in english_ids:
+        catalog_path = out_dir / f"catalog_{bid}.json"
+        if not exists_nonempty(catalog_path):
+            continue
+        try:
+            with open(catalog_path, "r", encoding="utf-8") as f:
+                catalog = json.load(f)
+        except Exception as exc:  # noqa: BLE001
+            print(f"error parsing {catalog_path}: {exc}", file=sys.stderr, flush=True)
+            continue
+        chapters = catalog.get("chapters") if isinstance(catalog, dict) else None
+        if not isinstance(chapters, list):
+            continue
+        for ch in chapters:
+            if not isinstance(ch, dict) or ch.get("chapter_id") is None:
+                continue
+            key = f"{bid}/{ch['chapter_id']}.json"
+            if key in seen_chapters:
+                continue
+            seen_chapters.add(key)
+            chapter_keys.append(key)
+
+    download_keys(
+        client,
+        chapter_keys,
+        lambda k: resolve_key(k, out_dir),
+        out_dir,
+        bulk_size,
+        concurrency,
+        progress,
+    )
+
+    # Phase 3: characters (missing is normal, not a failure)
+    character_keys = [f"characters_{bid}.json" for bid in english_ids]
+    download_keys(
+        client,
+        character_keys,
+        lambda k: resolve_key(k, out_dir),
+        out_dir,
+        bulk_size,
+        concurrency,
+        progress,
+        optional_missing=True,
+    )
+
+    failed_keys = [k for k in progress.failed if k]
     failed_path = out_dir / "failed.txt"
     failed_path.write_text(
-        "".join(url + "\n" for url in prefetcher.failed_urls), encoding="utf-8"
+        "".join(k + "\n" for k in failed_keys), encoding="utf-8"
     )
-    if prefetcher.failed_urls:
-        print(f"failed ({len(prefetcher.failed_urls)}):", flush=True)
-        for url in prefetcher.failed_urls:
-            print(f"  {url}", flush=True)
+    if failed_keys:
+        print(f"failed ({len(failed_keys)}):", flush=True)
+        for k in failed_keys:
+            print(f"  {k}", flush=True)
 
+    total = progress.total
+    failed_count = len(progress.failed)
     print(
-        f"prefetch done total={prefetcher.total} skipped={prefetcher.skipped} "
-        f"downloaded={prefetcher.downloaded} failed={len(prefetcher.failed_urls)}",
+        f"prefetch done total={total} skipped={progress.skipped} "
+        f"downloaded={progress.downloaded} failed={failed_count}",
         flush=True,
     )
+    if failed_count > 0 and total > 0 and failed_count / total > 0.01:
+        return 1
+    if failed_count > 0 and total == 0:
+        return 1
     return 0
 
 

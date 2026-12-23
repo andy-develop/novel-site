@@ -1,6 +1,16 @@
 name: Bake static HTML to R2
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "public/**"
+      - "astro.config.mjs"
+      - "scripts/bake_static.mjs"
+      - ".github/workflows/bake-static.yml"
+      - "publish-worker/index.js"
   schedule:
     - cron: "40 4 * * *"
   workflow_dispatch:
@@ -86,11 +96,19 @@ jobs:
       - name: Build with Node adapter
         run: npx astro build
 
+      - name: Prefetch bake data
+        run: |
+          set -euo pipefail
+          python3 scripts/prefetch_bake_data.py \
+            --proxy "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
+            --key "$PUBLISH_KEY" \
+            --out /tmp/bake-data \
+            --concurrency 8
+
       - name: Start SSR server
         run: |
           set -euo pipefail
-          LYRIQ_DATA_PROXY="https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
-          LYRIQ_DATA_KEY="$PUBLISH_KEY" \
+          LYRIQ_DATA_DIR=/tmp/bake-data \
           HOST=127.0.0.1 PORT=4321 node dist/server/entry.mjs > /tmp/bake-server.log 2>&1 &
           ok=0
           for i in $(seq 1 60); do
@@ -119,6 +137,8 @@ jobs:
           fi
           node scripts/bake_static.mjs \
             --mode "$MODE" \
+            --batch 25 \
+            --concurrency 10 \
             --base http://127.0.0.1:4321 \
             --publisher "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
             --key "$PUBLISH_KEY"

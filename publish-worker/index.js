@@ -12,6 +12,17 @@ export default {
     const key = url.searchParams.get("key");
 
     if (request.method === "GET") {
+      if (url.searchParams.get("raw") !== null) {
+        const rawKey = url.searchParams.get("raw");
+        const obj = await env.R2_BUCKET.get(rawKey);
+        if (!obj) return new Response("missing", { status: 404 });
+        return new Response(obj.body, {
+          headers: {
+            "content-type": (obj.httpMetadata && obj.httpMetadata.contentType) || "application/json",
+            "cache-control": "no-store",
+          },
+        });
+      }
       if (url.pathname.startsWith("/data/")) {
         const key = decodeURIComponent(url.pathname.slice("/data/".length));
         const obj = await env.R2_BUCKET.get(key);
@@ -41,6 +52,30 @@ export default {
     }
 
     if (request.method === "PUT" || request.method === "POST") {
+      if (url.searchParams.get("bulk") !== null) {
+        let parsed;
+        try {
+          parsed = await request.json();
+        } catch {
+          return Response.json({ ok: false, error: "invalid json" }, { status: 400 });
+        }
+        const keys = parsed && parsed.keys;
+        if (!Array.isArray(keys) || keys.length > 25) {
+          return Response.json({ ok: false, error: "invalid keys" }, { status: 400 });
+        }
+        for (const k of keys) {
+          if (typeof k !== "string") {
+            return Response.json({ ok: false, error: "invalid key" }, { status: 400 });
+          }
+        }
+        const objs = await Promise.all(keys.map((k) => env.R2_BUCKET.get(k)));
+        const texts = await Promise.all(objs.map((o) => (o ? o.text() : null)));
+        const items = {};
+        for (let i = 0; i < keys.length; i++) {
+          items[keys[i]] = texts[i];
+        }
+        return Response.json({ ok: true, items });
+      }
       if (url.searchParams.get("batch") !== null) {
         let parsed;
         try {
