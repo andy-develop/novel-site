@@ -59,6 +59,8 @@ class Client:
         self.proxy = proxy.rstrip("/")
         self.key = key
 
+    UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
     def _request(self, req: urllib.request.Request, timeout: int = 120) -> bytes:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
@@ -66,7 +68,7 @@ class Client:
     def raw_get(self, key: str) -> bytes:
         url = f"{self.proxy}/?raw={urllib.parse.quote(key, safe='')}"
         req = urllib.request.Request(
-            url, headers={"x-publish-key": self.key}, method="GET"
+            url, headers={"x-publish-key": self.key, "User-Agent": self.UA}, method="GET"
         )
         return self._request(req)
 
@@ -78,6 +80,7 @@ class Client:
             data=body,
             headers={
                 "x-publish-key": self.key,
+                "User-Agent": self.UA,
                 "content-type": "application/json",
             },
             method="POST",
