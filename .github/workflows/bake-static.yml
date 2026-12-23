@@ -103,7 +103,8 @@ jobs:
             --proxy "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
             --key "$PUBLISH_KEY" \
             --out /tmp/bake-data \
-            --concurrency 8
+            --bulk 8 \
+            --concurrency 5
 
       - name: Start SSR server
         run: |

@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import threading
 import urllib.error
 import urllib.parse
@@ -142,10 +143,18 @@ def download_keys(
     chunks = [needed[i : i + bulk_size] for i in range(0, len(needed), bulk_size)]
 
     def handle_chunk(chunk):
-        try:
-            items = client.bulk_get(chunk)
-        except Exception as exc:  # noqa: BLE001 - keep prefetch resilient
-            print(f"error bulk {chunk[0]}..: {exc}", file=sys.stderr, flush=True)
+        items = None
+        last_exc = None
+        for attempt in range(3):
+            try:
+                items = client.bulk_get(chunk)
+                break
+            except Exception as exc:  # noqa: BLE001 - keep prefetch resilient
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+        if items is None:
+            print(f"error bulk {chunk[0]}..: {last_exc}", file=sys.stderr, flush=True)
             for key in chunk:
                 progress.add("failed", 1, key)
             return
@@ -210,14 +219,14 @@ def main() -> int:
     parser.add_argument(
         "--bulk",
         type=int,
-        default=25,
-        help="Keys per bulk request (default 25, max 25)",
+        default=8,
+        help="Keys per bulk request (default 8, max 25)",
     )
     parser.add_argument(
         "--concurrency",
         type=int,
-        default=6,
-        help="Concurrent bulk requests (default 6)",
+        default=5,
+        help="Concurrent bulk requests (default 5)",
     )
     args = parser.parse_args()
 
@@ -329,7 +338,32 @@ def main() -> int:
         optional_missing=True,
     )
 
-    failed_keys = [k for k in progress.failed if k]
+    # Retry passes for keys that failed transiently (worker 503 / partial reads).
+    for _pass in range(2):
+        missing = [
+            k for k in dict.fromkeys(progress.failed)
+            if k and not exists_nonempty(resolve_key(k, out_dir))
+        ]
+        if not missing:
+            break
+        print(f"retry pass {_pass + 1}: {len(missing)} keys", flush=True)
+        time.sleep(3)
+        retry_progress = Progress()
+        download_keys(
+            client,
+            missing,
+            lambda k: resolve_key(k, out_dir),
+            out_dir,
+            bulk_size,
+            concurrency,
+            retry_progress,
+        )
+        progress.downloaded += retry_progress.downloaded
+
+    failed_keys = [
+        k for k in dict.fromkeys(progress.failed)
+        if k and not exists_nonempty(resolve_key(k, out_dir))
+    ]
     failed_path = out_dir / "failed.txt"
     failed_path.write_text(
         "".join(k + "\n" for k in failed_keys), encoding="utf-8"
@@ -340,7 +374,7 @@ def main() -> int:
             print(f"  {k}", flush=True)
 
     total = progress.total
-    failed_count = len(progress.failed)
+    failed_count = len(failed_keys)
     print(
         f"prefetch done total={total} skipped={progress.skipped} "
         f"downloaded={progress.downloaded} failed={failed_count}",
