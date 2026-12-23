@@ -92,17 +92,23 @@ export default {
             return Response.json({ ok: false, error: "invalid item" }, { status: 400 });
           }
         }
-        for (const item of items) {
-          try {
-            await env.R2_BUCKET.put(item.key, item.body, {
+        // Put in parallel: sequential awaits made a 25-page batch take seconds.
+        const results = await Promise.allSettled(
+          items.map((item) =>
+            env.R2_BUCKET.put(item.key, item.body, {
               httpMetadata: {
                 contentType: item.contentType || "text/html; charset=utf-8",
                 cacheControl: item.cc || "public, max-age=0, s-maxage=604800",
               },
-            });
-          } catch (e) {
-            return Response.json({ ok: false, key: item.key, error: String(e) }, { status: 500 });
-          }
+            })
+          )
+        );
+        const failed = [];
+        results.forEach((r, i) => {
+          if (r.status === "rejected") failed.push({ key: items[i].key, error: String(r.reason) });
+        });
+        if (failed.length) {
+          return Response.json({ ok: false, count: items.length - failed.length, failed }, { status: 500 });
         }
         return Response.json({ ok: true, count: items.length });
       }

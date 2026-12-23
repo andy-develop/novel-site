@@ -139,7 +139,8 @@ jobs:
           node scripts/bake_static.mjs \
             --mode "$MODE" \
             --batch 25 \
-            --concurrency 10 \
+            --concurrency 5 \
+            --upload-concurrency 4 \
             --base http://127.0.0.1:4321 \
             --publisher "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
             --key "$PUBLISH_KEY"

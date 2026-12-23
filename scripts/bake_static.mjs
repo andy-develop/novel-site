@@ -17,6 +17,7 @@ function usage() {
     '  --publisher <url>        (required)',
     '  --key <publish-key>      (required)',
     '  --concurrency <n>        (default 8)',
+    '  --upload-concurrency <n> chunks in flight (default 3)',
     '  --batch <n>              (default 20)',
     '  --dry                    render but do not upload',
     '  --max-pages <n>          optional cap for testing',
@@ -30,6 +31,7 @@ function parseArgs(argv) {
     publisher: null,
     key: null,
     concurrency: 8,
+    uploadConcurrency: 3,
     batch: 20,
     dry: false,
     maxPages: null,
@@ -76,6 +78,10 @@ function parseArgs(argv) {
       const [v, ni] = takeValue(i, flag, inline);
       opts.batch = Number(v);
       i = ni;
+    } else if (flag === '--upload-concurrency') {
+      const [v, ni] = takeValue(i, flag, inline);
+      opts.uploadConcurrency = Number(v);
+      i = ni;
     } else if (flag === '--max-pages') {
       const [v, ni] = takeValue(i, flag, inline);
       opts.maxPages = Number(v);
@@ -95,6 +101,9 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(opts.batch) || opts.batch < 1) {
     throw new Error('--batch must be a positive integer');
+  }
+  if (!Number.isInteger(opts.uploadConcurrency) || opts.uploadConcurrency < 1) {
+    throw new Error('--upload-concurrency must be a positive integer');
   }
   if (opts.maxPages !== null && (!Number.isInteger(opts.maxPages) || opts.maxPages < 0)) {
     throw new Error('--max-pages must be a non-negative integer');
@@ -421,7 +430,7 @@ async function main() {
   let failed = 0;
   let chunksDone = 0;
 
-  for (const chunk of chunks) {
+  const handleChunk = async (chunk) => {
     const rendered = await mapWithConcurrency(chunk, opts.concurrency, async (pathname) => {
       try {
         const html = await renderPath(baseUrl, baseOrigin, pathname);
@@ -463,7 +472,11 @@ async function main() {
         `progress chunks=${chunksDone}/${chunks.length} uploaded=${uploaded} failed=${failed}`,
       );
     }
-  }
+  };
+
+  // Several chunks in flight at once: uploads are latency-bound, so this is
+  // the main throughput knob on CI runners.
+  await mapWithConcurrency(chunks, opts.uploadConcurrency, handleChunk);
 
   console.log(
     `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} failed=${failed}`,
