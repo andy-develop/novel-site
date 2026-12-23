@@ -93,6 +93,18 @@ jobs:
           KEY=$(python3 -c "import re; print(re.search(r'PUBLISH_KEY\s*=\s*\"([^\"]+)\"', open('publish-worker/wrangler.toml').read()).group(1))")
           echo "PUBLISH_KEY=$KEY" >> "$GITHUB_ENV"
 
+      - name: Wait for writer worker
+        run: |
+          set -euo pipefail
+          URL="https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev/?raw=books.json"
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 -A "$UA" -H "x-publish-key: ${PUBLISH_KEY:-}" "$URL" || true)
+            echo "attempt $i -> $CODE"
+            if [ "$CODE" = "200" ] || [ "$CODE" = "403" ]; then break; fi
+            sleep 3
+          done
+
       - name: Build with Node adapter
         run: npx astro build
 
@@ -138,9 +150,9 @@ jobs:
           fi
           node scripts/bake_static.mjs \
             --mode "$MODE" \
-            --batch 25 \
+            --batch 20 \
             --concurrency 5 \
-            --upload-concurrency 4 \
+            --upload-concurrency 3 \
             --base http://127.0.0.1:4321 \
             --publisher "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
             --key "$PUBLISH_KEY"

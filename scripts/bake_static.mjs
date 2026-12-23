@@ -6,8 +6,8 @@
 const PUBLIC_ORIGIN = 'https://lyriq.top';
 const RENDER_TIMEOUT_MS = 30_000;
 const RENDER_ATTEMPTS = 3;
-const UPLOAD_RETRIES = 3;
-const UPLOAD_BACKOFF_MS = 2_000;
+const UPLOAD_RETRIES = 4;
+const UPLOAD_BACKOFF_MS = 4_000;
 
 function usage() {
   return [
