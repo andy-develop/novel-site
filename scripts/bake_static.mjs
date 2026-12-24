@@ -428,6 +428,7 @@ async function main() {
   let uploaded = 0;
   let renderedOk = 0;
   let failed = 0;
+  let skipped404 = 0;
   let chunksDone = 0;
 
   const handleChunk = async (chunk) => {
@@ -447,6 +448,9 @@ async function main() {
       if (result.ok) {
         good.push(result);
         renderedOk++;
+      } else if (result.error && result.error.includes('status=404')) {
+        // Sitemap-listed chapters with no data: permanently 404, not a failure.
+        skipped404++;
       } else {
         failed++;
       }
@@ -479,7 +483,7 @@ async function main() {
   await mapWithConcurrency(chunks, opts.uploadConcurrency, handleChunk);
 
   console.log(
-    `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} failed=${failed}`,
+    `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} skipped_404=${skipped404} failed=${failed}`,
   );
   // A handful of catalog URLs are permanently unrenderable (404 chapters listed
   // in the sitemap, one broken book returning 500); only fail the job when the

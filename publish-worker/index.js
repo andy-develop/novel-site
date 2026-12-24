@@ -1,6 +1,7 @@
 // Temporary upload endpoint for the novel-data R2 bucket.
-// Deployed by .github/workflows/publish-novel.yml because the repo's
-// CLOUDFLARE_API_TOKEN is scoped for Workers deploy only, not R2 API.
+// Deployed on demand by .github/workflows/bake-static.yml with an ephemeral
+// per-run key because the repo's CLOUDFLARE_API_TOKEN can deploy Workers but
+// has no R2 object API access.
 // Guarded by a bearer key; deleted after the publish run.
 
 export default {
