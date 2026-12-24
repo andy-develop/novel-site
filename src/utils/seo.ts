@@ -51,7 +51,16 @@ export function getCanonicalChapterUrl(book: Book, chapterId: number | string, o
 }
 
 export function findBookBySlug(books: Book[], slug: string): Book | undefined {
-  return books.find(b => getBookSlug(b) === slug);
+  const matches = books.filter(b => getBookSlug(b) === slug);
+  if (matches.length <= 1) return matches[0];
+  // A few legacy rows share a slug; serve the most complete (then newest) book
+  // so chapter URLs resolve to a book that actually has a catalog.
+  return matches.reduce((best, b) => {
+    const bt = b.total_chapters || 0;
+    const ct = best.total_chapters || 0;
+    if (bt > ct || (bt === ct && b.id > best.id)) return b;
+    return best;
+  });
 }
 
 export function findBookByIdOrSlug(books: Book[], idOrSlug: string): Book | undefined {
