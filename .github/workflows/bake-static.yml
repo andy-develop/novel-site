@@ -10,6 +10,7 @@ on:
       - "!src/pages/api/**"
       - "!src/utils/danmaku.ts"
       - "!src/utils/rateLimit.ts"
+      - "!src/middleware.ts"
       - "public/**"
       - "astro.config.mjs"
   schedule:
@@ -163,6 +164,24 @@ jobs:
             --base http://127.0.0.1:4321 \
             --publisher "https://novel-publisher-33.${PUB_SUBDOMAIN}.workers.dev" \
             --key "$PUBLISH_KEY"
+
+      - name: Purge Cloudflare cache (optional)
+        if: success()
+        env:
+          PURGE_TOKEN: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [ -z "${PURGE_TOKEN:-}" ]; then
+            echo "no CLOUDFLARE_PURGE_TOKEN secret; skip purge (s-maxage=60 expires stale copies)"
+            exit 0
+          fi
+          ZID=$(curl -fsS -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/zones?name=lyriq.top" \
+                | python3 -c "import json,sys;r=json.load(sys.stdin).get('result') or [];print(r[0]['id'] if r else '')")
+          if [ -z "$ZID" ]; then echo "zone not found"; exit 0; fi
+          curl -sS -w '\npurge_http=%{http_code}\n' -X POST "https://api.cloudflare.com/client/v4/zones/$ZID/purge_cache" \
+            -H "Authorization: Bearer $PURGE_TOKEN" -H "Content-Type: application/json" \
+            -d '{"purge_everything":true}'
 
       - name: Delete temporary R2 writer worker
         if: always()

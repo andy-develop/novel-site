@@ -17,6 +17,9 @@ const DEFAULT_SMAXAGE = 21_600; // 6 h — home/tag/book pages change as books p
 const CHAPTER_SMAXAGE = 604_800; // 7 d — a chapter's HTML never changes once written
 const NOT_FOUND_SMAXAGE = 3_600; // 1 h — 404 pages; keeps junk crawler URLs from re-rendering
 const DEFAULT_SWR = 86_400;
+// Cloudflare's edge cache (outside the Worker) honours s-maxage; keep it short
+// so a fresh bake is visible quickly even when we cannot purge by API.
+const CDN_SMAXAGE = 60;
 const HTML_VERSION_REFRESH_MS = 60_000;
 
 let htmlVersion = '';
@@ -58,7 +61,7 @@ function ttlForPath(pathname: string): number {
 
 function edgeCacheControl(existing: string | null, pathname: string): string {
   const maxAge = /max-age=(\d+)/.exec(existing ?? '')?.[1] ?? '0';
-  return `public, max-age=${maxAge}, s-maxage=${ttlForPath(pathname)}, stale-while-revalidate=${DEFAULT_SWR}`;
+  return `public, max-age=${maxAge}, s-maxage=${CDN_SMAXAGE}, stale-while-revalidate=0`;
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
@@ -100,7 +103,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (seo !== null) {
       const headers = new Headers({
         'content-type': seoKey.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'application/json; charset=utf-8',
-        'cache-control': `public, max-age=0, s-maxage=${DEFAULT_SMAXAGE}, stale-while-revalidate=${DEFAULT_SWR}`,
+        'cache-control': `public, max-age=0, s-maxage=${CDN_SMAXAGE}, stale-while-revalidate=0`,
         'X-Lyriq-Source': 'r2',
         'X-Lyriq-Cache': 'miss',
       });
@@ -126,7 +129,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
       if (baked) {
         const headers = new Headers({
           'content-type': 'text/html; charset=utf-8',
-          'cache-control': `public, max-age=0, s-maxage=${ttlForPath(url.pathname)}, stale-while-revalidate=${DEFAULT_SWR}`,
+          'cache-control': `public, max-age=0, s-maxage=${CDN_SMAXAGE}, stale-while-revalidate=0`,
           'X-Lyriq-Source': 'r2',
           'X-Lyriq-Cache': 'miss',
         });
@@ -153,7 +156,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   res.headers.forEach((value, name) => headers.set(name, value));
   // Chapter pages keep their browser policy; the edge TTL follows the path.
   if (res.status === 404) {
-    headers.set('Cache-Control', `public, max-age=0, s-maxage=${NOT_FOUND_SMAXAGE}, stale-while-revalidate=${DEFAULT_SWR}`);
+    headers.set('Cache-Control', `public, max-age=0, s-maxage=${CDN_SMAXAGE}, stale-while-revalidate=0`);
   } else {
     headers.set('Cache-Control', edgeCacheControl(res.headers.get('cache-control'), url.pathname));
   }
