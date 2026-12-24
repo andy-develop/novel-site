@@ -12,7 +12,7 @@ export function htmlKeyFor(pathname: string): string | null {
 
   if (p.includes('..') || !/^[A-Za-z0-9._/-]+$/.test(p)) return null;
 
-  const page = /^\/page\/([2-9]\d*)$/.exec(p);
+  const page = /^\/page\/([1-9]\d*)$/.exec(p);
   if (page) return `html/page/${page[1]}.html`;
 
   const book = /^\/novel\/([A-Za-z0-9._-]+)$/.exec(p);
@@ -24,7 +24,7 @@ export function htmlKeyFor(pathname: string): string | null {
   const tag = /^\/tag\/([A-Za-z0-9._-]+)$/.exec(p);
   if (tag) return `html/tag/${tag[1]}.html`;
 
-  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([2-9]\d*)$/.exec(p);
+  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([1-9]\d*)$/.exec(p);
   if (tagPage) return `html/tag/${tagPage[1]}/page/${tagPage[2]}.html`;
 
   return null;

@@ -230,7 +230,7 @@ function pathToKey(pathname) {
 
   if (p === '/') return 'html/index.html';
 
-  const page = /^\/page\/([2-9]\d*)$/.exec(p);
+  const page = /^\/page\/([1-9]\d*)$/.exec(p);
   if (page) return `html/page/${page[1]}.html`;
 
   const book = /^\/novel\/([A-Za-z0-9._-]+)$/.exec(p);
@@ -242,7 +242,7 @@ function pathToKey(pathname) {
   const tag = /^\/tag\/([A-Za-z0-9._-]+)$/.exec(p);
   if (tag) return `html/tag/${tag[1]}.html`;
 
-  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([2-9]\d*)$/.exec(p);
+  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([1-9]\d*)$/.exec(p);
   if (tagPage) return `html/tag/${tagPage[1]}/page/${tagPage[2]}.html`;
 
   return null;
@@ -519,11 +519,17 @@ async function main() {
     }
 
     if (!opts.dry && good.length > 0) {
-      const items = good.map((result) => ({
-        key: pathToKey(result.pathname),
-        body: result.html,
-        contentType: 'text/html; charset=utf-8',
-      }));
+      const items = [];
+      for (const result of good) {
+        const key = pathToKey(result.pathname);
+        if (!key) {
+          console.error(`no R2 key for path=${result.pathname}`);
+          failed++;
+          continue;
+        }
+        items.push({ key, body: result.html, contentType: 'text/html; charset=utf-8' });
+      }
+      if (items.length === 0) return;
       const ok = await uploadBatch(publisherUrl, opts.key, items);
       if (ok) {
         uploaded += items.length;
