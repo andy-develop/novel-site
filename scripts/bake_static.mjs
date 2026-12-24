@@ -419,6 +419,34 @@ async function uploadBatch(publisherUrl, key, items) {
   return false;
 }
 
+async function putObject(publisherUrl, publishKey, objectKey, body, contentType) {
+  // Single-object PUT: raw body, no JSON parse in the writer worker, so a 5 MB
+  // sitemap shard does not blow the worker's 10 ms CPU budget.
+  const url = new URL(`${publisherUrl}/`);
+  url.searchParams.set('key', objectKey);
+  url.searchParams.set('contentType', contentType);
+  url.searchParams.set('cc', 'public, max-age=0, s-maxage=21600');
+  for (let attempt = 0; attempt <= UPLOAD_RETRIES; attempt++) {
+    try {
+      const res = await timedFetch(
+        url.toString(),
+        {
+          method: 'PUT',
+          headers: { 'x-publish-key': publishKey, 'content-type': contentType },
+          body,
+        },
+        120_000,
+      );
+      if (res.status >= 200 && res.status < 300) return true;
+      console.error(`putObject ${objectKey} status=${res.status} body=${res.text.slice(0, 300)}`);
+    } catch (err) {
+      console.error(`putObject ${objectKey} error=${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (attempt < UPLOAD_RETRIES) await sleep(UPLOAD_BACKOFF_MS);
+  }
+  return false;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const baseUrl = opts.base.replace(/\/+$/, '');
@@ -521,7 +549,7 @@ async function main() {
     const bytes = Buffer.byteLength(item.body, 'utf8');
     console.log(`[seo] upload plan key=${item.key} bytes=${bytes} content_type=${item.contentType}${opts.dry ? ' dry=true' : ''}`);
     if (opts.dry) continue;
-    const ok = await uploadBatch(publisherUrl, opts.key, [item]);
+    const ok = await putObject(publisherUrl, opts.key, item.key, item.body, item.contentType);
     if (ok) seoUploaded++;
     else failed++;
   }
