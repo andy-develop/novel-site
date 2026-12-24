@@ -2,7 +2,16 @@
  * Danmaku data layer — R2 JSON storage
  * Key pattern: danmaku/{bookId}/{chapterId}.json
  */
-import { env as cfEnv } from 'cloudflare:workers';
+import type { RateLimitKV } from './rateLimit';
+
+let cfEnv: Record<string, any> = {};
+try {
+  // @ts-ignore — available in Cloudflare Workers, absent in the Node adapter.
+  const mod = await import('cloudflare:workers');
+  cfEnv = mod.env ?? {};
+} catch {
+  // Node preview has no R2 or KV bindings.
+}
 
 export interface DanmakuEntry {
   id: number;
@@ -21,6 +30,10 @@ export interface DanmakuFile {
 
 function getBucket(): R2Bucket | null {
   return (cfEnv as Record<string, any>).R2_BUCKET ?? null;
+}
+
+export function getDanmakuRateLimitKV(): RateLimitKV | undefined {
+  return cfEnv.SESSION as RateLimitKV | undefined;
 }
 
 function r2Key(bookId: number, chapterId: number): string {
@@ -55,16 +68,4 @@ export async function appendDanmaku(
     await bucket.put(r2Key(bookId, chapterId), JSON.stringify(file));
   }
   return file;
-}
-
-/** Count entries from a specific hash in the last N seconds */
-export function recentCountByHash(
-  file: DanmakuFile,
-  sessionHash: string,
-  withinSec: number
-): number {
-  const cutoff = Math.floor(Date.now() / 1000) - withinSec;
-  return file.entries.filter(
-    e => e.session_hash === sessionHash && e.created_at >= cutoff
-  ).length;
 }

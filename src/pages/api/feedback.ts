@@ -1,15 +1,11 @@
 import type { APIRoute } from 'astro';
-import { env as cfEnv } from 'cloudflare:workers';
+import { checkRateLimit, type RateLimitKV } from '../../utils/rateLimit';
 
 const RATE_LIMIT_PER_MINUTE = 3;
 const RATE_WINDOW_SEC = 60;
 const TIMESTAMP_TOLERANCE_MS = 10_000;
 const MAX_CONTENT_LENGTH = 1000;
-
-interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-}
+const MAX_BODY_BYTES = 8 * 1024;
 
 interface Env {
   FEISHU_WEBHOOK_URL?: string;
@@ -18,11 +14,21 @@ interface Env {
   FEISHU_RECEIVE_ID?: string;
   FEISHU_RECEIVE_ID_TYPE?: string;
   FEISHU_ADMIN_OPEN_ID?: string;
-  SESSION?: KVNamespaceLike;
+  SESSION?: RateLimitKV;
+}
+
+let cfEnv: Record<string, any> = {};
+try {
+  // @ts-ignore — available in Cloudflare Workers, absent in the Node adapter.
+  const mod = await import('cloudflare:workers');
+  cfEnv = mod.env ?? {};
+} catch {
+  // Node preview has no Cloudflare bindings; rate limiting will fail closed.
 }
 
 function getEnv(): Env {
-  return (cfEnv as Record<string, any>) as Env;
+  const nodeEnv = (globalThis as any).process?.env ?? {};
+  return { ...nodeEnv, ...cfEnv } as Env;
 }
 
 function getClientIP(request: Request): string {
@@ -49,26 +55,43 @@ function corsHeaders(origin = '*'): Record<string, string> {
   };
 }
 
-async function checkRateLimit(ipHash: string, kv: KVNamespaceLike | undefined): Promise<boolean> {
-  if (!kv) return true;
-  const key = `feedback_rate:${ipHash}`;
-  const now = Math.floor(Date.now() / 1000);
-  const windowStart = Math.floor(now / RATE_WINDOW_SEC) * RATE_WINDOW_SEC;
+async function readJsonBody(request: Request): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413 }> {
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null) {
+    if (!/^\d+$/.test(contentLength)) return { ok: false, status: 400 };
+    if (Number(contentLength) > MAX_BODY_BYTES) return { ok: false, status: 413 };
+  }
 
+  if (!request.body) return { ok: false, status: 400 };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    const raw = await kv.get(key);
-    const record = raw ? (JSON.parse(raw) as { windowStart: number; count: number }) : null;
-    if (record && record.windowStart === windowStart) {
-      if (record.count >= RATE_LIMIT_PER_MINUTE) return false;
-      record.count += 1;
-      await kv.put(key, JSON.stringify(record), { expirationTtl: RATE_WINDOW_SEC + 1 });
-    } else {
-      await kv.put(key, JSON.stringify({ windowStart, count: 1 }), { expirationTtl: RATE_WINDOW_SEC + 1 });
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
     }
   } catch {
-    return true;
+    return { ok: false, status: 400 };
   }
-  return true;
+
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
 }
 
 async function getTenantAccessToken(env: Env): Promise<string | null> {
@@ -187,6 +210,48 @@ export const POST: APIRoute = async ({ request }) => {
   const hasWebhook = !!env.FEISHU_WEBHOOK_URL;
   const hasBotCreds = !!env.FEISHU_APP_ID && !!env.FEISHU_APP_SECRET;
 
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) {
+    return new Response(JSON.stringify({ success: false, error: parsed.status === 413 ? 'Request body too large' : 'Invalid JSON' }), {
+      status: parsed.status,
+      headers,
+    });
+  }
+  const body = parsed.value;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid request body' }), { status: 400, headers });
+  }
+
+  const { user, content, currentUrl, chapter, ua, timestamp } = body as Record<string, unknown>;
+
+  if (typeof content !== 'string' || typeof currentUrl !== 'string' ||
+      (user !== undefined && typeof user !== 'string') ||
+      (chapter !== undefined && typeof chapter !== 'string') ||
+      (ua !== undefined && typeof ua !== 'string')) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid field type' }), { status: 400, headers });
+  }
+
+  if (typeof content !== 'string' || content.trim().length < 3) {
+    return new Response(JSON.stringify({ success: false, error: 'Feedback content too short' }), { status: 400, headers });
+  }
+
+  if (content.length > MAX_CONTENT_LENGTH || currentUrl.length > 500 ||
+      (typeof user === 'string' && user.length > 80) ||
+      (typeof chapter === 'string' && chapter.length > 200) ||
+      (typeof ua === 'string' && ua.length > 300)) {
+    return new Response(JSON.stringify({ success: false, error: 'One or more fields are too long' }), { status: 400, headers });
+  }
+
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid request timestamp' }), { status: 400, headers });
+  }
+  if (Math.abs(Date.now() - timestamp) > TIMESTAMP_TOLERANCE_MS) {
+    return new Response(JSON.stringify({ success: false, error: 'Invalid request timestamp' }), { status: 403, headers });
+  }
+  if (!currentUrl.trim()) {
+    return new Response(JSON.stringify({ success: false, error: 'Missing page URL' }), { status: 400, headers });
+  }
+
   if (!hasWebhook && !hasBotCreds) {
     return new Response(JSON.stringify({ success: false, error: 'Feedback service not configured' }), {
       status: 503,
@@ -194,46 +259,23 @@ export const POST: APIRoute = async ({ request }) => {
     });
   }
 
-  let body: any;
-  try {
-    body = await request.json();
-  } catch {
-    return new Response(JSON.stringify({ success: false, error: 'Invalid JSON' }), { status: 400, headers });
-  }
-
-  const { user, content, currentUrl, chapter, ua, timestamp } = body;
-
-  const ts = Number(timestamp);
-  if (!timestamp || Number.isNaN(ts) || Math.abs(Date.now() - ts) > TIMESTAMP_TOLERANCE_MS) {
-    return new Response(JSON.stringify({ success: false, error: 'Invalid request timestamp' }), { status: 403, headers });
-  }
-
-  if (!content || typeof content !== 'string' || content.trim().length < 3) {
-    return new Response(JSON.stringify({ success: false, error: 'Feedback content too short' }), { status: 400, headers });
-  }
-
-  if (content.length > MAX_CONTENT_LENGTH) {
-    return new Response(JSON.stringify({ success: false, error: `Feedback too long (max ${MAX_CONTENT_LENGTH})` }), { status: 400, headers });
-  }
-
-  if (!currentUrl || typeof currentUrl !== 'string') {
-    return new Response(JSON.stringify({ success: false, error: 'Missing page URL' }), { status: 400, headers });
-  }
-
   const ip = getClientIP(request);
   const ipHash = hashIp(ip);
-  const allowed = await checkRateLimit(ipHash, env.SESSION);
-  if (!allowed) {
-    return new Response(JSON.stringify({ success: false, error: 'Rate limit exceeded, please try later' }), { status: 429, headers });
+  const rateLimit = await checkRateLimit('feedback', ipHash, RATE_LIMIT_PER_MINUTE, RATE_WINDOW_SEC, env.SESSION);
+  if (!rateLimit.allowed) {
+    return new Response(JSON.stringify({ success: false, error: rateLimit.status === 429 ? 'Rate limit exceeded, please try later' : 'Rate limit service unavailable' }), {
+      status: rateLimit.status,
+      headers: { ...headers, 'Retry-After': String(rateLimit.retryAfter) },
+    });
   }
 
   const safeContent = content.trim();
   const safeChapter = typeof chapter === 'string' ? chapter : 'Unknown';
   const safeUser = typeof user === 'string' && user.trim() ? user.trim() : 'Guest';
   const safeUrl = currentUrl.length > 500 ? currentUrl.slice(0, 500) : currentUrl;
-  const safeUA = typeof ua === 'string' ? ua.slice(0, 300) : 'Unknown';
+  const safeUA = typeof ua === 'string' ? ua : 'Unknown';
 
-  const message = `📢 Reader Feedback\n👤 User: ${safeUser}\n📖 Chapter: ${safeChapter}\n💬 Message: ${safeContent}\n🔗 URL: ${safeUrl}\n📱 UA: ${safeUA}\n🌐 IP: ${ip}`;
+  const message = `📢 Reader Feedback\n👤 User: ${safeUser}\n📖 Chapter: ${safeChapter}\n💬 Message: ${safeContent}\n🔗 URL: ${safeUrl}\n📱 UA: ${safeUA}`;
 
   let result: { ok: boolean; error?: string };
   if (hasWebhook) {

@@ -1,0 +1,105 @@
+name: Cloudflare Workers quota guard
+
+on:
+  schedule:
+    - cron: "5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MAX_REQUESTS: "4000"
+  MAX_ERRORS: "50"
+
+jobs:
+  check-quota:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check previous complete UTC hour
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          token = os.environ.get('CF_TOKEN', '')
+          if not token:
+              print('quota guard failed: CLOUDFLARE_API_TOKEN is missing')
+              raise SystemExit(1)
+
+          def api(path, payload=None):
+              req = urllib.request.Request(
+                  'https://api.cloudflare.com/client/v4/' + path,
+                  data=json.dumps(payload).encode() if payload is not None else None,
+                  headers={
+                      'Authorization': 'Bearer ' + token,
+                      'Content-Type': 'application/json',
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=90) as response:
+                      return json.loads(response.read())
+              except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+                  print(f'Cloudflare API request failed: {type(exc).__name__}')
+                  raise SystemExit(1)
+
+          accounts = api('accounts')
+          account_rows = accounts.get('result') or []
+          if not account_rows or not account_rows[0].get('id'):
+              print('quota guard failed: account lookup returned no account')
+              raise SystemExit(1)
+          account_id = account_rows[0]['id']
+
+          end = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0)
+          start = end - dt.timedelta(hours=1)
+          start_text = start.strftime('%Y-%m-%dT%H:00:00Z')
+          end_text = end.strftime('%Y-%m-%dT%H:00:00Z')
+          query = '''query($a:String!,$f:Time!,$t:Time!){viewer{accounts(filter:{accountTag:$a}){
+            workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$f,datetime_lt:$t}){
+              sum{requests errors}
+              dimensions{scriptName status datetimeHour}}}}}'''
+          result = api('graphql', {
+              'query': query,
+              'variables': {'a': account_id, 'f': start_text, 't': end_text},
+          })
+          if result.get('errors'):
+              print('quota guard failed: Workers analytics query returned errors')
+              raise SystemExit(1)
+          try:
+              rows = result['data']['viewer']['accounts'][0]['workersInvocationsAdaptive']
+          except (KeyError, IndexError, TypeError):
+              print('quota guard failed: Workers analytics response was incomplete')
+              raise SystemExit(1)
+
+          requests = 0
+          errors = 0
+          exceeded = 0
+          for row in rows:
+              dimensions = row.get('dimensions') or {}
+              if dimensions.get('scriptName') != 'novel-site':
+                  continue
+              totals = row.get('sum') or {}
+              row_requests = int(totals.get('requests') or 0)
+              requests += row_requests
+              errors += int(totals.get('errors') or 0)
+              if dimensions.get('status') == 'exceededResources':
+                  exceeded += row_requests
+
+          max_requests = int(os.environ['MAX_REQUESTS'])
+          max_errors = int(os.environ['MAX_ERRORS'])
+          exceeded_limit = exceeded > 0
+          request_limit = requests > max_requests
+          error_limit = errors > max_errors
+          print(
+              f'quota UTC {start_text}..{end_text} script=novel-site '
+              f'requests={requests} errors={errors} exceededResources={exceeded} '
+              f'limits=requests:{max_requests},errors:{max_errors}'
+          )
+          if exceeded_limit or request_limit or error_limit:
+              raise SystemExit(1)
+          PY

@@ -4,6 +4,37 @@
 // has no R2 object API access.
 // Guarded by a bearer key; deleted after the publish run.
 
+function hasUnsafeKeyPath(key) {
+  return typeof key !== "string" || !key || key.startsWith("/") || key.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(key) || /(^|\/)\.{1,2}(\/|$)/.test(key);
+}
+
+function isAllowedReadKey(key) {
+  if (hasUnsafeKeyPath(key)) return false;
+  return key === "books.json" ||
+    /^catalog_\d+\.json$/.test(key) ||
+    /^characters_\d+\.json$/.test(key) ||
+    /^\d+\/\d+\.json$/.test(key) ||
+    key.startsWith("html/") ||
+    key.startsWith("seo/");
+}
+
+function isAllowedWriteKey(key) {
+  if (hasUnsafeKeyPath(key)) return false;
+  return key.startsWith("html/") || key.startsWith("seo/");
+}
+
+function isAllowedListPrefix(prefix) {
+  if (hasUnsafeKeyPath(prefix)) return false;
+  if (prefix.startsWith("html/") || prefix.startsWith("seo/")) return true;
+  return prefix === "books.json" || prefix === "catalog_" || prefix === "characters_" ||
+    /^\d+\/$/.test(prefix) || isAllowedReadKey(prefix);
+}
+
+function keyForbidden() {
+  return Response.json({ ok: false, error: "key not allowed" }, { status: 403 });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -15,6 +46,7 @@ export default {
     if (request.method === "GET") {
       if (url.searchParams.get("raw") !== null) {
         const rawKey = url.searchParams.get("raw");
+        if (!isAllowedReadKey(rawKey)) return keyForbidden();
         const obj = await env.R2_BUCKET.get(rawKey);
         if (!obj) return new Response("missing", { status: 404 });
         return new Response(obj.body, {
@@ -25,7 +57,13 @@ export default {
         });
       }
       if (url.pathname.startsWith("/data/")) {
-        const key = decodeURIComponent(url.pathname.slice("/data/".length));
+        let key;
+        try {
+          key = decodeURIComponent(url.pathname.slice("/data/".length));
+        } catch {
+          return Response.json({ ok: false, error: "invalid key" }, { status: 400 });
+        }
+        if (!isAllowedReadKey(key)) return keyForbidden();
         const obj = await env.R2_BUCKET.get(key);
         if (!obj) return new Response("missing", { status: 404 });
         return new Response(obj.body, {
@@ -35,7 +73,9 @@ export default {
         });
       }
       if (url.searchParams.get("list") !== null) {
-        const listOpts = { prefix: url.searchParams.get("list") || "", limit: 1000 };
+        const prefix = url.searchParams.get("list");
+        if (!isAllowedListPrefix(prefix)) return keyForbidden();
+        const listOpts = { prefix, limit: 1000 };
         const cursor = url.searchParams.get("cursor");
         if (cursor !== null) listOpts.cursor = cursor;
         const listed = await env.R2_BUCKET.list(listOpts);
@@ -47,13 +87,14 @@ export default {
         });
       }
       if (!key) return new Response("key required", { status: 400 });
+      if (!isAllowedReadKey(key)) return keyForbidden();
       const head = await env.R2_BUCKET.head(key);
       if (!head) return new Response("missing", { status: 404 });
       return Response.json({ key, size: head.size, uploaded: head.uploaded, cacheControl: head.httpMetadata && head.httpMetadata.cacheControl });
     }
 
     if (request.method === "PUT" || request.method === "POST") {
-      if (url.searchParams.get("bulk") !== null) {
+      if (url.searchParams.get("bulk") === "1") {
         let parsed;
         try {
           parsed = await request.json();
@@ -68,6 +109,7 @@ export default {
           if (typeof k !== "string") {
             return Response.json({ ok: false, error: "invalid key" }, { status: 400 });
           }
+          if (!isAllowedReadKey(k)) return keyForbidden();
         }
         const objs = await Promise.all(keys.map((k) => env.R2_BUCKET.get(k)));
         const texts = await Promise.all(objs.map((o) => (o ? o.text() : null)));
@@ -77,7 +119,7 @@ export default {
         }
         return Response.json({ ok: true, items });
       }
-      if (url.searchParams.get("batch") !== null) {
+      if (url.searchParams.get("batch") === "1") {
         let parsed;
         try {
           parsed = await request.json();
@@ -92,6 +134,7 @@ export default {
           if (!item || typeof item.key !== "string" || !item.key || typeof item.body !== "string") {
             return Response.json({ ok: false, error: "invalid item" }, { status: 400 });
           }
+          if (!isAllowedWriteKey(item.key)) return keyForbidden();
         }
         // Put in parallel: sequential awaits made a 25-page batch take seconds.
         const results = await Promise.allSettled(
@@ -114,6 +157,7 @@ export default {
         return Response.json({ ok: true, count: items.length });
       }
       if (!key) return new Response("key required", { status: 400 });
+      if (!isAllowedWriteKey(key)) return keyForbidden();
       const body = await request.arrayBuffer();
       const cc = url.searchParams.get("cc") || "public, max-age=31536000, immutable";
       const contentType = url.searchParams.get("contentType") || "application/json";

@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - "src/**"
+      # API handlers and danmaku data writes do not change baked client assets.
+      - "!src/pages/api/**"
+      - "!src/utils/danmaku.ts"
       - "public/**"
       - "astro.config.mjs"
   schedule:
