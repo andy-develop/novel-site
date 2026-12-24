@@ -1,5 +1,5 @@
 import type { Book } from './data';
-import { getBooksByTag, getCatalog, getTagStats, type Catalog } from './data';
+import { getBooksByTag, getCatalog, getTagStats, resolveTag, type Catalog } from './data';
 import { getBookUrl, getChapterUrl, slugify } from './seo';
 
 /**
@@ -80,7 +80,13 @@ export function uniqueTagSlugs(books: Book[]): string[] {
 
 export function planSitemap(books: Book[], chapterIdsByBook?: ReadonlyMap<number, number[]>): SitemapShard[] {
   const homePages = Math.max(1, Math.ceil(books.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
-  const tagPages = getTagStats(books).reduce((total, { tag }) => total + tagPageCount(books, tag), 0);
+  // Count pages per slug with the same resolution the /tag route uses, otherwise
+  // tags whose display name differs from the sitemap's canonical slug emit
+  // page URLs that 404.
+  const tagPages = uniqueTagSlugs(books).reduce((total, slug) => {
+    const tag = resolveTag(books, slug);
+    return total + (tag ? tagPageCount(books, tag) : 0);
+  }, 0);
   const metaCount = homePages + tagPages;
   const shards: SitemapShard[] = [];
 
@@ -125,9 +131,9 @@ export function shardEntries(shard: SitemapShard, origin: string, allBooks: Book
     const homePages = Math.max(1, Math.ceil(allBooks.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
     entries.push({ loc: `${origin}/` });
     for (let page = 2; page <= homePages; page++) entries.push({ loc: `${origin}/page/${page}` });
-    for (const tag of getTagStats(allBooks).map(stat => stat.tag)) {
-      const slug = slugify(tag);
-      const pages = tagPageCount(allBooks, tag);
+    for (const slug of uniqueTagSlugs(allBooks)) {
+      const tag = resolveTag(allBooks, slug);
+      const pages = tag ? tagPageCount(allBooks, tag) : 0;
       if (pages < 1) continue;
       entries.push({ loc: `${origin}/tag/${slug}` });
       for (let page = 2; page <= pages; page++) entries.push({ loc: `${origin}/tag/${slug}/page/${page}` });

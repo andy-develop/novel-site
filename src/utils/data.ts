@@ -415,8 +415,20 @@ export async function getChapter(bookId: number, chapterId: number): Promise<Cha
   // Chapter text never changes once published, so it can sit in the edge cache
   // much longer than the catalog.
   const { data } = await getJsonCached(`${bookId}/${chapterId}.json`, 86_400);
-  if (!data || typeof data !== 'object' || !Number.isFinite(data.book_id) || data.book_id !== bookId || !Number.isFinite(data.chapter_id) || data.chapter_id !== chapterId || typeof data.title !== 'string') {
+  if (!data || typeof data !== 'object') {
     if (data !== null) warnInvalidDataOnce(`${bookId}/${chapterId}.json`);
+    return null;
+  }
+  // Legacy uploads use different chapter id names (id / chapter) and may omit
+  // book_id; validate book_id only when the payload carries it.
+  const rawChapterId = Number.isFinite(data.chapter_id)
+    ? data.chapter_id
+    : Number.isFinite(data.id)
+      ? data.id
+      : Number(data.chapter);
+  const bookIdOk = !Number.isFinite(data.book_id) || data.book_id === bookId;
+  if (!bookIdOk || rawChapterId !== chapterId || typeof data.title !== 'string') {
+    warnInvalidDataOnce(`${bookId}/${chapterId}.json`);
     return null;
   }
   const content = Array.isArray(data.content)

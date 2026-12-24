@@ -7,16 +7,20 @@ jobs:
   purge:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe zone access and purge lyriq.top cache
+      - uses: actions/checkout@v4
+      - name: Inspect zone rules and purge attempt
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          set -euo pipefail
-          curl -sS -w '\nzones_http=%{http_code}\n' -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/zones?name=lyriq.top" -o /tmp/zones.json || true
-          head -c 500 /tmp/zones.json; echo
+          set -uo pipefail
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/zones?name=lyriq.top" -o /tmp/zones.json
           ZID=$(python3 -c "import json;d=json.load(open('/tmp/zones.json'));r=d.get('result') or [];print(r[0]['id'] if r else '')" 2>/dev/null || true)
           echo "zone=$ZID"
-          if [ -z "$ZID" ]; then echo "no zone access"; exit 0; fi
+          [ -z "$ZID" ] && exit 0
+          echo "--- rulesets"
+          curl -sS -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/zones/$ZID/rulesets" -o /tmp/rulesets.json
+          python3 scripts/inspect_zone_rulesets.py /tmp/rulesets.json
+          echo "--- purge"
           curl -sS -w '\npurge_http=%{http_code}\n' -X POST "https://api.cloudflare.com/client/v4/zones/$ZID/purge_cache" \
             -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
             -d '{"purge_everything":true}'
