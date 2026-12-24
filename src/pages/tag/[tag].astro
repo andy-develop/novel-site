@@ -6,7 +6,7 @@ import { getBookUrl, buildBreadcrumbList, truncateDescription, slugify } from '.
 const { tag: slug } = Astro.params;
 if (!slug) return Astro.redirect('/');
 
-const allBooks = await getBooks();
+const allBooks = (await getBooks()) ?? [];
 const books = getEnglishBooks(allBooks);
 const tag = resolveTag(books, slug);
 if (!tag) return Astro.redirect('/');
@@ -26,7 +26,7 @@ const description = truncateDescription(
   160
 );
 
-const origin = Astro.url.origin;
+const origin = Astro.site?.origin ?? Astro.url.origin;
 const canonicalUrl = `${origin}/tag/${slugify(tag)}`;
 const breadcrumbSchema = buildBreadcrumbList([
   { name: 'Home', item: `${origin}/` },

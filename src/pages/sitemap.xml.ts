@@ -27,8 +27,8 @@ export const GET: APIRoute = async ({ request }) => {
     }
   }
 
-  const books = getEnglishBooks(await getBooks());
-  const xml = renderIndex(planSitemap(books), origin, new Date().toISOString());
+  const books = getEnglishBooks((await getBooks()) ?? []);
+  const xml = renderIndex(planSitemap(books), origin);
 
   const response = new Response(xml, {
     headers: {

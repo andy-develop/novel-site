@@ -10,7 +10,7 @@ import { getBooks, getEnglishBooks } from '../utils/data';
  * first focus, so the corpus stays out of the HTML.
  */
 export const GET: APIRoute = async () => {
-  const books = getEnglishBooks(await getBooks());
+  const books = getEnglishBooks((await getBooks()) ?? []);
 
   const index = books.map(b => ({
     id: b.id,

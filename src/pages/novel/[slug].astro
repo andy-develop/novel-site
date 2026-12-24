@@ -2,33 +2,44 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import ShelfBtnIsland from '../../components/ShelfBtnIsland.vue';
 import SaveBookIsland from '../../components/SaveBookIsland.vue';
-import { getBooks, getCatalog, getCharacters, getTagDisplay, isHidden } from '../../utils/data';
+import { getBooks, getCatalog, getCharacters, getTagDisplay, isHidden, type Book } from '../../utils/data';
 import { getBookSlug, findBookBySlug, getCanonicalBookUrl, getChapterUrl, truncateDescription, getBookLang, getCoverImageUrl, buildBreadcrumbList, slugify } from '../../utils/seo';
 
 const { slug } = Astro.params;
-if (!slug) return Astro.redirect('/404');
 
-const allBooks = await getBooks();
+const allBooks = (await getBooks()) ?? [];
+const origin = Astro.site?.origin ?? Astro.url.origin;
 
 // Legacy numeric IDs redirect 301 to canonical slug URL
-const numericId = /^\d+$/.test(slug) ? parseInt(slug, 10) : null;
+const numericId = /^\d+$/.test(slug || '') ? parseInt(slug || '', 10) : null;
 if (numericId) {
   const legacyBook = allBooks.find(b => b.id === numericId);
   if (legacyBook) {
-    return Astro.redirect(getCanonicalBookUrl(legacyBook, Astro.url.origin), 301);
+    return Astro.redirect(getCanonicalBookUrl(legacyBook, origin), 301);
   }
 }
 
-const book = findBookBySlug(allBooks, slug);
-if (!book || isHidden(book)) return Astro.redirect('/404');
-
-const canonicalUrl = getCanonicalBookUrl(book, Astro.url.origin);
+const resolvedBook = slug ? findBookBySlug(allBooks, slug) : undefined;
+const missing = !resolvedBook || isHidden(resolvedBook);
+if (missing) Astro.response.status = 404;
+const book: Book = missing ? {
+  id: 0,
+  slug: '',
+  title: 'Book not found',
+  author: '',
+  category: '',
+  intro: '',
+  total_chapters: 0,
+  lang: 'en',
+  tags: [],
+} : resolvedBook!;
+const canonicalUrl = missing ? `${origin}/404` : getCanonicalBookUrl(book, origin);
 
 const bookId = book.id;
-const catalog = await getCatalog(bookId);
+const catalog = missing ? null : await getCatalog(bookId);
 const chapters = catalog?.chapters || [];
 
-const charData = await getCharacters(bookId);
+const charData = missing ? null : await getCharacters(bookId);
 const keyCharacters = charData
   ? Object.entries(charData)
       .filter(([, v]) => v.dossier?.epic_nodes?.length > 0)
@@ -48,7 +59,7 @@ const bookSchema = {
 };
 
 const breadcrumbSchema = buildBreadcrumbList([
-  { name: 'Home', item: `${Astro.url.origin}/` },
+  { name: 'Home', item: `${origin}/` },
   { name: book.title, item: canonicalUrl },
 ]);
 
@@ -61,79 +72,71 @@ const description = truncateDescription(
   title={book.title}
   description={description}
   canonicalUrl={canonicalUrl}
-  jsonLd={[bookSchema, breadcrumbSchema]}
+  jsonLd={missing ? [] : [bookSchema, breadcrumbSchema]}
   lang={getBookLang(book)}
   ogImage={getCoverImageUrl(book)}
 >
-  <header>
-    <div class="header-inner">
-      <a href="/" class="logo"><span>L</span>YRIQ</a>
-      <span class="header-book-title">{book.title}</span>
-      <SaveBookIsland client:load bookId={bookId} slug={getBookSlug(book)} title={book.title} chapters={chapters.map(c => ({ chapter_id: c.chapter_id }))} />
-    </div>
-  </header>
-
-  <div class="reader">
-    <a href="/" class="back-btn">← Back to Library</a>
-
-    <h1>{book.title}</h1>
-    <div class="detail-title-row">
-      <p class="book-author">by {book.author || 'Unknown'}</p>
-      <ShelfBtnIsland client:load bookId={bookId} title={book.title} author={book.author || 'Unknown'} totalChapters={book.total_chapters} />
-    </div>
-
-    <div class="book-tags">
-      {(book.tags || []).map(t => (
-        <a href={`/tag/${slugify(t)}`} class="tag-pill">{getTagDisplay(t)}</a>
-      ))}
-    </div>
-
-    {book.intro && <p class="book-intro">{book.intro}</p>}
-
-    {keyCharacters.length > 0 && (
-      <div class="characters-section" id="characters-section">
-        <h2>Key Characters</h2>
-        <div class="char-names-row">
-          {keyCharacters.map((char, ci) => (
-            <>
-              {ci > 0 && <span class="char-dot">·</span>}
-              <button class="char-toggle" data-char-idx={ci} aria-expanded="false">
-                {char.primary_name}
-              </button>
-            </>
-          ))}
+  {missing ? (
+    <main class="reader">
+      <h1>Book not found</h1>
+      <p>This book is unavailable. <a href="/">Return to the library</a></p>
+    </main>
+  ) : (
+    <>
+      <header>
+        <div class="header-inner">
+          <a href="/" class="logo"><span>L</span>YRIQ</a>
+          <span class="header-book-title">{book.title}</span>
+          <SaveBookIsland client:load bookId={bookId} slug={getBookSlug(book)} title={book.title} chapters={chapters.map(c => ({ chapter_id: c.chapter_id }))} />
         </div>
-        {keyCharacters.map((char, ci) => (
-          <div class="char-detail" id={`char-detail-${ci}`}>
-            <div class="char-detail-header">
-              <span class="char-detail-name">{char.primary_name}</span>
-              {char.aliases?.length > 1 && (
-                <span class="char-alias">{char.aliases.slice(1).slice(0, 2).join(' · ')}</span>
-              )}
-            </div>
-            <div class="char-nodes">
-              {char.dossier.epic_nodes.slice(0, 5).map((node) => (
-                <a href={node.url.replace(`/novel/${bookId}/`, `/novel/${getBookSlug(book)}/`)} class="char-node-link" data-astro-prefetch>
-                  {node.title.replace(/^📖\s*/, '')}
-                </a>
+      </header>
+
+      <main class="reader">
+        <a href="/" class="back-btn">← Back to Library</a>
+        <h1>{book.title}</h1>
+        <div class="detail-title-row">
+          <p class="book-author">by {book.author || 'Unknown'}</p>
+          <ShelfBtnIsland client:load bookId={bookId} title={book.title} author={book.author || 'Unknown'} totalChapters={book.total_chapters} />
+        </div>
+        <div class="book-tags">
+          {(book.tags || []).map(t => <a href={`/tag/${slugify(t)}`} class="tag-pill">{getTagDisplay(t)}</a>)}
+        </div>
+        {book.intro && <p class="book-intro">{book.intro}</p>}
+        {keyCharacters.length > 0 && (
+          <div class="characters-section" id="characters-section">
+            <h2>Key Characters</h2>
+            <div class="char-names-row">
+              {keyCharacters.map((char, ci) => (
+                <>
+                  {ci > 0 && <span class="char-dot">·</span>}
+                  <button class="char-toggle" data-char-idx={ci} aria-expanded="false">{char.primary_name}</button>
+                </>
               ))}
             </div>
+            {keyCharacters.map((char, ci) => (
+              <div class="char-detail" id={`char-detail-${ci}`}>
+                <div class="char-detail-header">
+                  <span class="char-detail-name">{char.primary_name}</span>
+                  {char.aliases?.length > 1 && <span class="char-alias">{char.aliases.slice(1).slice(0, 2).join(' · ')}</span>}
+                </div>
+                <div class="char-nodes">
+                  {char.dossier.epic_nodes.slice(0, 5).map(node => (
+                    <a href={node.url.replace(`/novel/${bookId}/`, `/novel/${getBookSlug(book)}/`)} class="char-node-link" data-astro-prefetch>{node.title.replace(/^📖\s*/, '')}</a>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-    )}
-
-    <div class="chapter-list-section">
-      <h2>Chapters ({chapters.length})</h2>
-      <ul class="chapter-list">
-        {chapters.map(ch => (
-          <li>
-            <a href={getChapterUrl(book, ch.chapter_id)} data-astro-prefetch>{ch.title}</a>
-          </li>
-        ))}
-      </ul>
-    </div>
-  </div>
+        )}
+        <div class="chapter-list-section">
+          <h2>Chapters ({chapters.length})</h2>
+          <ul class="chapter-list">
+            {chapters.map(ch => <li><a href={getChapterUrl(book, ch.chapter_id)} data-astro-prefetch>{ch.title}</a></li>)}
+          </ul>
+        </div>
+      </main>
+    </>
+  )}
 </BaseLayout>
 
 <style>

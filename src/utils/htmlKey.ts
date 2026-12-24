@@ -12,6 +12,9 @@ export function htmlKeyFor(pathname: string): string | null {
 
   if (p.includes('..') || !/^[A-Za-z0-9._/-]+$/.test(p)) return null;
 
+  const page = /^\/page\/([2-9]\d*)$/.exec(p);
+  if (page) return `html/page/${page[1]}.html`;
+
   const book = /^\/novel\/([A-Za-z0-9._-]+)$/.exec(p);
   if (book) return `html/novel/${book[1]}.html`;
 

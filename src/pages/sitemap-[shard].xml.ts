@@ -30,13 +30,12 @@ export const GET: APIRoute = async ({ params, request }) => {
     return new Response('Not found', { status: 404 });
   }
 
-  const books = getEnglishBooks(await getBooks());
+  const books = getEnglishBooks((await getBooks()) ?? []);
   const shards = planSitemap(books);
   const shard = shards[shardIndex - 1];
   if (!shard) return new Response('Not found', { status: 404 });
 
-  const lastmod = new Date().toISOString();
-  const xml = renderUrlset(shardEntries(shard, origin, lastmod, books));
+  const xml = renderUrlset(shardEntries(shard, origin, books));
 
   const response = new Response(xml, {
     headers: {

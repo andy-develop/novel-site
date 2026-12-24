@@ -1,0 +1,39 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import SearchIsland from '../../components/SearchIsland.vue';
+import HomeBookList from '../../components/HomeBookList.astro';
+import { getBooks, getEnglishBooks } from '../../utils/data';
+
+const rawPage = Astro.params.page ?? '';
+const pageNumber = Number(rawPage);
+if (pageNumber === 1) return Astro.redirect('/', 301);
+if (/^\d+$/.test(rawPage) && pageNumber >= 2 && String(pageNumber) !== rawPage) {
+  return Astro.redirect(`/page/${pageNumber}`, 301);
+}
+
+const books = getEnglishBooks((await getBooks()) ?? []);
+const totalPages = Math.ceil(books.length / 20);
+const validPage = /^\d+$/.test(rawPage) && Number.isSafeInteger(pageNumber) && pageNumber >= 2 && pageNumber <= totalPages;
+if (!validPage) Astro.response.status = 404;
+
+const origin = Astro.site?.origin ?? Astro.url.origin;
+const canonicalUrl = `${origin}/page/${pageNumber}`;
+const description = `Page ${pageNumber} of free English novels at Lyriq.`;
+---
+{validPage ? (
+  <BaseLayout title={`Home — Page ${pageNumber}`} description={description} canonicalUrl={canonicalUrl}>
+    <SearchIsland client:load />
+    <section class="hero-marquee" aria-label="Library page">
+      <h1>Stories that <em>keep you up</em> past 2am.</h1>
+      <p>Browse more free novels — page {pageNumber} of {totalPages}.</p>
+    </section>
+    <HomeBookList books={books.slice((pageNumber - 1) * 20, pageNumber * 20)} currentPage={pageNumber} totalPages={totalPages} />
+  </BaseLayout>
+) : (
+  <BaseLayout title="Page Not Found" description="This library page does not exist.">
+    <main class="empty-state" style="padding-top:20vh;">
+      <h1>404</h1>
+      <p>Page not found. <a href="/">Return home</a></p>
+    </main>
+  </BaseLayout>
+)}

@@ -5,91 +5,137 @@ import CharacterDossierOverlay from '../../../components/vue/CharacterDossierOve
 import SaveBookIsland from '../../../components/SaveBookIsland.vue';
 import { getBooks, getCatalog, getChapter, getCharacters, isHidden } from '../../../utils/data';
 import { getBookSlug, findBookBySlug, getCanonicalChapterUrl, getBookUrl, truncateDescription, getBookLang, getCoverImageUrl, buildBreadcrumbList } from '../../../utils/seo';
-import { injectCharacterLinks } from '../../../utils/seoProcessor';
 
 const { slug, chapterId: chapterIdParam } = Astro.params;
 const chId = parseInt(chapterIdParam || '', 10);
-if (!slug || !chId) return Astro.redirect('/404');
 
-const allBooks = await getBooks();
+const allBooks = (await getBooks()) ?? [];
+const origin = Astro.site?.origin ?? Astro.url.origin;
 
 // Legacy numeric IDs redirect 301 to canonical slug URL
 const numericId = /^\d+$/.test(slug) ? parseInt(slug, 10) : null;
 if (numericId) {
   const legacyBook = allBooks.find(b => b.id === numericId);
   if (legacyBook) {
-    return Astro.redirect(getCanonicalChapterUrl(legacyBook, chId, Astro.url.origin), 301);
+    return Astro.redirect(getCanonicalChapterUrl(legacyBook, chId, origin), 301);
   }
 }
 
-const book = findBookBySlug(allBooks, slug);
-if (!book || isHidden(book)) return Astro.redirect('/404');
+const book = slug ? findBookBySlug(allBooks, slug) : undefined;
+const visibleBook = book && !isHidden(book) ? book : undefined;
 
-const bookSlug = getBookSlug(book);
-const origin = Astro.url.origin;
-const canonicalUrl = getCanonicalChapterUrl(book, chId, origin);
+const bookSlug = visibleBook ? getBookSlug(visibleBook) : slug || '';
+const canonicalUrl = visibleBook && Number.isInteger(chId) && chId > 0
+  ? getCanonicalChapterUrl(visibleBook, chId, origin)
+  : `${origin}/404`;
 
-const bookId = book.id;
-const catalog = await getCatalog(bookId);
+const bookId = visibleBook?.id ?? 0;
+const catalog = visibleBook ? await getCatalog(bookId) : null;
 const chapters = catalog?.chapters || [];
 const currentChapter = chapters.find(c => c.chapter_id === chId);
-if (!currentChapter) return Astro.redirect('/404');
 
-const chapterData = await getChapter(bookId, chId);
-const content = chapterData?.content || [];
+const chapterData = visibleBook && currentChapter ? await getChapter(bookId, chId) : null;
+const content = Array.isArray(chapterData?.content) ? chapterData.content.filter((paragraph): paragraph is string => typeof paragraph === 'string' && !!paragraph.trim()) : [];
+const charConfig = visibleBook ? await getCharacters(bookId) : null;
 
-const charConfig = await getCharacters(bookId);
-function renderMd(text: string) {
-  return text
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/\n/g, '<br>');
+const missing = !visibleBook || !Number.isInteger(chId) || chId < 1 || !currentChapter || !chapterData;
+if (missing) Astro.response.status = 404;
+
+interface InlinePart { type: 'text' | 'strong' | 'em' | 'link' | 'character'; text: string; href?: string; charId?: string }
+function parseInline(text: string): InlinePart[] {
+  const parts: InlinePart[] = [];
+  const syntax = /\*\*(.+?)\*\*|\*([^*\n]+)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let last = 0;
+  for (const match of text.matchAll(syntax)) {
+    const index = match.index ?? 0;
+    if (index > last) parts.push({ type: 'text', text: text.slice(last, index) });
+    if (match[1] !== undefined) parts.push({ type: 'strong', text: match[1] });
+    else if (match[2] !== undefined) parts.push({ type: 'em', text: match[2] });
+    else {
+      const href = match[4];
+      if (/^(https?:\/\/|\/(?!\/))/i.test(href)) parts.push({ type: 'link', text: match[3], href });
+      else parts.push({ type: 'text', text: match[0] });
+    }
+    last = index + match[0].length;
+  }
+  if (last < text.length) parts.push({ type: 'text', text: text.slice(last) });
+  return parts;
 }
-const rawParagraphs = content.join('\n\n').split('\n\n').filter(Boolean);
-const htmlParagraphs = rawParagraphs.map(p => renderMd(p));
-const processedParagraphs = charConfig
-  ? injectCharacterLinks(htmlParagraphs, charConfig)
-  : htmlParagraphs;
+const linkedCharacterIds = new Set<string>();
+function linkCharacterNames(text: string): InlinePart[] {
+  if (!charConfig || !text) return [{ type: 'text', text }];
+  let found: { id: string; alias: string; index: number } | null = null;
+  for (const [id, entry] of Object.entries(charConfig)) {
+    if (linkedCharacterIds.has(id) || !entry || typeof entry !== 'object' || !Array.isArray(entry.aliases)) continue;
+    for (const alias of [...entry.aliases].filter((value: unknown): value is string => typeof value === 'string').sort((a, b) => b.length - a.length)) {
+      if (!alias) continue;
+      const lowerText = text.toLowerCase();
+      const lowerAlias = alias.toLowerCase();
+      let index = lowerText.indexOf(lowerAlias);
+      while (index >= 0) {
+        const before = text[index - 1] || '';
+        const after = text[index + alias.length] || '';
+        const startsWithWord = /[A-Za-z0-9_]/.test(alias[0]);
+        const endsWithWord = /[A-Za-z0-9_]/.test(alias[alias.length - 1]);
+        if ((!startsWithWord || !/[A-Za-z0-9_]/.test(before)) && (!endsWithWord || !/[A-Za-z0-9_]/.test(after))) {
+          if (found === null || index < found.index) found = { id, alias: text.slice(index, index + alias.length), index };
+          break;
+        }
+        index = lowerText.indexOf(lowerAlias, index + 1);
+      }
+    }
+  }
+  if (!found) return [{ type: 'text', text }];
+  linkedCharacterIds.add(found.id);
+  return [
+    ...linkCharacterNames(text.slice(0, found.index)),
+    { type: 'character', text: found.alias, charId: found.id },
+    ...linkCharacterNames(text.slice(found.index + found.alias.length)),
+  ];
+}
+const renderedParagraphs = content.map(paragraph => parseInline(paragraph).flatMap(part =>
+  part.type === 'text' ? linkCharacterNames(part.text) : [part]
+));
 
 const currentIndex = chapters.findIndex(c => c.chapter_id === chId);
 const prevChapter = currentIndex > 0 ? chapters[currentIndex - 1] : null;
 const nextChapter = currentIndex < chapters.length - 1 ? chapters[currentIndex + 1] : null;
-const chapterTitle = chapterData?.title || currentChapter.title;
+const chapterTitle = chapterData?.title || currentChapter?.title || 'Chapter not found';
 
 const bookSchema = {
   '@context': 'https://schema.org',
   '@type': 'Book',
-  name: book.title,
-  author: { '@type': 'Person', name: book.author || 'Unknown' },
-  genre: book.tags,
-  numberOfChapters: book.total_chapters,
-  url: getCanonicalChapterUrl(book, chId, origin).replace(/\/[0-9]+$/, ''),
+  name: visibleBook?.title,
+  author: { '@type': 'Person', name: visibleBook?.author || 'Unknown' },
+  genre: visibleBook?.tags,
+  numberOfChapters: visibleBook?.total_chapters,
+  url: visibleBook ? getCanonicalChapterUrl(visibleBook, chId, origin).replace(/\/[0-9]+$/, '') : `${origin}/404`,
 };
 
 const chapterSchema = {
   '@context': 'https://schema.org',
   '@type': 'Chapter',
   name: chapterTitle,
-  isPartOf: { '@type': 'Book', name: book.title },
+  isPartOf: { '@type': 'Book', name: visibleBook?.title },
   url: canonicalUrl,
   ...(chapterData?.highlight ? { abstract: chapterData.highlight, headline: chapterData.highlight } : {}),
 };
 
 const breadcrumbSchema = buildBreadcrumbList([
   { name: 'Home', item: `${origin}/` },
-  { name: book.title, item: getBookUrl(book) },
+  { name: visibleBook?.title || 'Book', item: visibleBook ? `${origin}${getBookUrl(visibleBook)}` : `${origin}/404` },
   { name: chapterTitle },
 ]);
 
 const description = truncateDescription(
   chapterData?.highlight
-    ? `${chapterData.highlight} — from "${chapterTitle}" of ${book.title} by ${book.author || 'Unknown'}.`
-    : `Read "${chapterTitle}" of ${book.title} online for free at Lyriq.`,
+    ? `${chapterData.highlight} — from "${chapterTitle}" of ${visibleBook?.title} by ${visibleBook?.author || 'Unknown'}.`
+    : `Read "${chapterTitle}" of ${visibleBook?.title || 'this book'} online for free at Lyriq.`,
   160
 );
 
 // CDN cache: 404 不缓存，正常页面强缓存 7 天 + 1 小时浏览器缓存 + 1 天 stale 容忍
-if (chapterData) {
+if (!missing) {
   Astro.response.headers.set(
     'Cache-Control',
     'public, max-age=3600, s-maxage=604800, stale-while-revalidate=86400'
@@ -97,80 +143,91 @@ if (chapterData) {
 }
 ---
 <BaseLayout
-  title={`${chapterTitle} — ${book.title}`}
+  title={`${chapterTitle} — ${visibleBook?.title || 'Book'}`}
   description={description}
   canonicalUrl={canonicalUrl}
-  jsonLd={[bookSchema, chapterSchema, breadcrumbSchema]}
-  lang={getBookLang(book)}
-  ogImage={getCoverImageUrl(book)}
+  jsonLd={missing ? [] : [bookSchema, chapterSchema, breadcrumbSchema]}
+  lang={visibleBook ? getBookLang(visibleBook) : 'en'}
+  ogImage={visibleBook ? getCoverImageUrl(visibleBook) : undefined}
 >
-  <header>
-    <div class="header-inner">
-      <a href="/" class="logo"><span>L</span>YRIQ</a>
-      <span class="header-book-title">{book.title}</span>
-      <SaveBookIsland client:load bookId={bookId} slug={bookSlug} title={book.title} chapters={chapters.map(c => ({ chapter_id: c.chapter_id }))} />
-    </div>
-  </header>
-
-  <div class="reader">
-    <a href={getBookUrl(book)} class="back-btn">← Back to {book.title}</a>
-
-    <nav aria-label="breadcrumb" class="breadcrumb">
-      <ol>
-        <li><a href="/">Home</a></li>
-        <li><a href={getBookUrl(book)}>{book.title}</a></li>
-        <li aria-current="page">{chapterTitle}</li>
-      </ol>
-    </nav>
-
-    <div class="chapter-nav">
-      <div class="select-wrap">
-        <select onchange={`window.location='/novel/${bookSlug}/'+this.value`}>
-          {chapters.map(ch => (
-            <option value={ch.chapter_id} selected={ch.chapter_id === chId}>{ch.title}</option>
-          ))}
-        </select>
-        <span class="select-arrow">▾</span>
-      </div>
-      {prevChapter
-        ? <a href={`/novel/${bookSlug}/${prevChapter.chapter_id}`} rel="prev" data-astro-prefetch>← Previous</a>
-        : <button disabled>← Previous</button>
-      }
-      {nextChapter
-        ? <a href={`/novel/${bookSlug}/${nextChapter.chapter_id}`} rel="next" data-astro-prefetch>Next →</a>
-        : <button disabled>Next →</button>
-      }
-    </div>
-
-    {chapterData?.highlight && (
-      <blockquote class="chapter-teaser">
-        <span class="teaser-icon">✨</span>
-        <p>{chapterData.highlight}</p>
-      </blockquote>
-    )}
-
-    <div id="novel-content" class="content">
-      {processedParagraphs.map((p, idx) => (
-        <div class="paragraph-block" data-p-idx={idx}>
-          <p set:html={p} />
+  {missing ? (
+    <main class="reader">
+      <h1 class="chapter-title">Chapter not found</h1>
+      <p>This chapter is unavailable. <a href="/">Return to the library</a></p>
+    </main>
+  ) : (
+    <>
+      <header>
+        <div class="header-inner">
+          <a href="/" class="logo"><span>L</span>YRIQ</a>
+          <span class="header-book-title">{visibleBook?.title}</span>
+          <SaveBookIsland client:load bookId={bookId} slug={bookSlug} title={visibleBook?.title || ''} chapters={chapters.map(c => ({ chapter_id: c.chapter_id }))} />
         </div>
-      ))}
-    </div>
+      </header>
 
-    <div class="chapter-nav bottom-nav">
-      {prevChapter
-        ? <a href={`/novel/${bookSlug}/${prevChapter.chapter_id}`} rel="prev" data-astro-prefetch>← Previous</a>
-        : <button disabled>← Previous</button>
-      }
-      {nextChapter
-        ? <a href={`/novel/${bookSlug}/${nextChapter.chapter_id}`} rel="next" data-astro-prefetch>Next →</a>
-        : <button disabled>Next →</button>
-      }
-    </div>
-  </div>
+      <main class="reader">
+        <a href={visibleBook ? getBookUrl(visibleBook) : '/'} class="back-btn">← Back to {visibleBook?.title}</a>
+        <nav aria-label="breadcrumb" class="breadcrumb">
+          <ol>
+            <li><a href="/">Home</a></li>
+            <li><a href={visibleBook ? getBookUrl(visibleBook) : '/'}>{visibleBook?.title}</a></li>
+            <li aria-current="page">{chapterTitle}</li>
+          </ol>
+        </nav>
 
-  <DanmakuEngine bookId={bookId} chapterId={chId} client:idle />
-  {charConfig && <CharacterDossierOverlay client:idle charData={charConfig} />}
+        <h1 class="chapter-title">{chapterTitle}</h1>
+
+        <div class="chapter-nav">
+          <div class="select-wrap">
+            <select onchange={`window.location='/novel/${bookSlug}/'+this.value`}>
+              {chapters.map(ch => <option value={ch.chapter_id} selected={ch.chapter_id === chId}>{ch.title}</option>)}
+            </select>
+            <span class="select-arrow">▾</span>
+          </div>
+          {prevChapter
+            ? <a href={`/novel/${bookSlug}/${prevChapter.chapter_id}`} rel="prev" data-astro-prefetch>← Previous</a>
+            : <button disabled>← Previous</button>
+          }
+          {nextChapter
+            ? <a href={`/novel/${bookSlug}/${nextChapter.chapter_id}`} rel="next" data-astro-prefetch>Next →</a>
+            : <button disabled>Next →</button>
+          }
+        </div>
+
+        {chapterData?.highlight && (
+          <blockquote class="chapter-teaser"><span class="teaser-icon">✨</span><p>{chapterData.highlight}</p></blockquote>
+        )}
+
+        <div id="novel-content" class="content">
+          {renderedParagraphs.map((parts, idx) => (
+            <div class="paragraph-block" data-p-idx={idx}>
+              <p>{parts.map(part => part.type === 'strong'
+                ? <strong>{part.text}</strong>
+                : part.type === 'em'
+                  ? <em>{part.text}</em>
+                  : part.type === 'link'
+                    ? <a href={part.href} rel="nofollow noopener">{part.text}</a>
+                    : part.type === 'character'
+                      ? <span class="character-link" data-char-id={part.charId}>👤 {part.text}</span>
+                      : part.text
+              )}</p>
+            </div>
+          ))}
+        </div>
+
+        <nav class="chapter-nav bottom-nav" aria-label="Chapter navigation">
+          {prevChapter && <a href={`/novel/${bookSlug}/${prevChapter.chapter_id}`} rel="prev" data-astro-prefetch>← Previous</a>}
+          {nextChapter
+            ? <a class="next-chapter-btn" href={`/novel/${bookSlug}/${nextChapter.chapter_id}`} rel="next" data-astro-prefetch>Next chapter →</a>
+            : <a class="next-chapter-btn" href={visibleBook ? getBookUrl(visibleBook) : '/'}>Back to book</a>
+          }
+        </nav>
+      </main>
+
+      <DanmakuEngine bookId={bookId} chapterId={chId} client:idle />
+      {charConfig && <CharacterDossierOverlay client:idle charData={charConfig} />}
+    </>
+  )}
 </BaseLayout>
 
 <style>
@@ -200,6 +257,22 @@ if (chapterData) {
   }
   .breadcrumb li[aria-current="page"] {
     color: var(--text);
+  }
+  .chapter-title {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    font-weight: 400;
+    line-height: 1.3;
+    margin: 0 0 var(--space-md);
+  }
+  .content { max-width: 68ch; line-height: 1.8; }
+  .content p { white-space: pre-wrap; }
+  .content a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 0.15em; }
+  .next-chapter-btn {
+    margin-left: auto;
+    background: var(--color-accent) !important;
+    border-color: var(--color-accent) !important;
+    color: white !important;
   }
 </style>
 

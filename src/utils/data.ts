@@ -69,7 +69,12 @@ function dataProxyHeaders(): Record<string, string> {
 async function readLocalJson(key: string): Promise<any | null> {
   try {
     const text = await readFile(join(DATA_DIR, key), 'utf8');
-    return JSON.parse(text);
+    try {
+      return JSON.parse(text);
+    } catch {
+      warnInvalidDataOnce(key);
+      return null;
+    }
   } catch {
     return null;
   }
@@ -196,6 +201,7 @@ async function getJsonCached(
   try {
     data = JSON.parse(text);
   } catch {
+    warnInvalidDataOnce(key);
     return { data: null, source: 'miss', bytes: 0 };
   }
 
@@ -282,13 +288,20 @@ export function resolveTag(books: Book[], slug: string): string | null {
 let _booksCache: Book[] | null = null;
 let _booksCacheTs = 0;
 const BOOKS_CACHE_TTL_MS = 60_000;
+const warnedInvalidData = new Set<string>();
+
+function warnInvalidDataOnce(key: string): void {
+  if (warnedInvalidData.has(key)) return;
+  warnedInvalidData.add(key);
+  console.warn(`[data] Invalid ${key}; payload ignored.`);
+}
 
 /** Rolling timing for the last getBooks() call — surfaced by ?debug=1. */
 export const dataStats = { cache: 'cold', source: 'r2', fetchMs: 0, bytes: 0, mapMs: 0 };
 
-export async function getBooks(): Promise<Book[]> {
+export async function getBooks(): Promise<Book[] | null> {
   const now = Date.now();
-  if (_booksCache && now - _booksCacheTs < BOOKS_CACHE_TTL_MS) {
+  if (_booksCacheTs && now - _booksCacheTs < BOOKS_CACHE_TTL_MS) {
     dataStats.cache = 'warm';
     dataStats.fetchMs = 0;
     dataStats.mapMs = 0;
@@ -297,8 +310,23 @@ export async function getBooks(): Promise<Book[]> {
   const t0 = Date.now();
   const { data, source, bytes } = await getJsonCached('books.json', 900);
   const t1 = Date.now();
-  const list = Array.isArray(data) ? data : [];
-  _booksCache = (list as any[]).map(b => ({ ...b, tags: normalizeTags(b.tags) }));
+  if (!Array.isArray(data) || !data.every((book) =>
+    book && typeof book === 'object' && Number.isFinite(book.id) && typeof book.title === 'string'
+  )) {
+    warnInvalidDataOnce('books.json');
+    _booksCache = null;
+  } else {
+    _booksCache = data.map((book: any) => ({
+      ...book,
+      slug: typeof book.slug === 'string' ? book.slug : '',
+      author: typeof book.author === 'string' ? book.author : '',
+      category: typeof book.category === 'string' ? book.category : '',
+      intro: typeof book.intro === 'string' ? book.intro : '',
+      total_chapters: Number.isFinite(book.total_chapters) ? book.total_chapters : 0,
+      lang: typeof book.lang === 'string' ? book.lang : '',
+      tags: normalizeTags(book.tags),
+    }));
+  }
   const t2 = Date.now();
   _booksCacheTs = now;
   dataStats.cache = 'cold';
@@ -371,7 +399,13 @@ export function findBook(books: Book[], id: number): Book | undefined {
 
 export async function getCatalog(bookId: number): Promise<Catalog | null> {
   const { data } = await getJsonCached(`catalog_${bookId}.json`, 900);
-  return (data as Catalog) ?? null;
+  if (!data || typeof data !== 'object' || !Number.isFinite(data.book_id) || data.book_id !== bookId || !Array.isArray(data.chapters) || !data.chapters.every((chapter: any) =>
+    chapter && typeof chapter === 'object' && Number.isFinite(chapter.chapter_id) && typeof chapter.title === 'string'
+  )) {
+    if (data !== null) warnInvalidDataOnce(`catalog_${bookId}.json`);
+    return null;
+  }
+  return data as Catalog;
 }
 
 /* ---------- Chapter content ---------- */
@@ -380,7 +414,16 @@ export async function getChapter(bookId: number, chapterId: number): Promise<Cha
   // Chapter text never changes once published, so it can sit in the edge cache
   // much longer than the catalog.
   const { data } = await getJsonCached(`${bookId}/${chapterId}.json`, 86_400);
-  return (data as ChapterData) ?? null;
+  if (!data || typeof data !== 'object' || !Number.isFinite(data.book_id) || data.book_id !== bookId || !Number.isFinite(data.chapter_id) || data.chapter_id !== chapterId || typeof data.title !== 'string') {
+    if (data !== null) warnInvalidDataOnce(`${bookId}/${chapterId}.json`);
+    return null;
+  }
+  const content = Array.isArray(data.content)
+    ? data.content.filter((paragraph: unknown): paragraph is string => typeof paragraph === 'string')
+    : typeof data.content === 'string'
+      ? data.content.split(/\n\s*\n/).map((paragraph: string) => paragraph.trim()).filter(Boolean)
+      : [];
+  return { ...data, content } as ChapterData;
 }
 
 /* ---------- Character config ---------- */

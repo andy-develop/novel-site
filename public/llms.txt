@@ -1,0 +1,8 @@
+# Lyriq
+
+Lyriq is an online library of free English novels, including romance, fantasy, thrillers, and dark academia.
+
+- Home: https://lyriq.top/
+- Search: https://lyriq.top/ (use the search box; queries are stored in the `q` URL parameter)
+- Sitemap: https://lyriq.top/sitemap.xml
+- Language: English (`en`)

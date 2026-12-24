@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import MiniSearch from 'minisearch'
 import { getBookshelf, addToBookshelf, removeFromBookshelf, getReadingProgress } from '../utils/storage.js'
 
@@ -39,6 +39,15 @@ function ensureIndex() {
 onMounted(() => {
   shelf.value = getBookshelf()
   progress.value = getReadingProgress()
+  query.value = new URLSearchParams(window.location.search).get('q') || ''
+  if (query.value.trim()) ensureIndex()
+})
+
+watch(query, value => {
+  const url = new URL(window.location.href)
+  if (value.trim()) url.searchParams.set('q', value.trim())
+  else url.searchParams.delete('q')
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
 })
 
 const hasSearch = computed(() => query.value.trim().length > 0)
@@ -58,11 +67,21 @@ function cover(title) {
 }
 
 function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
-function hl(text, q) {
-  if (!q || !text) return text || ''
+function highlightParts(value, q) {
+  const text = String(value || '')
   const terms = q.trim().split(/\s+/).filter(Boolean)
-  if (!terms.length) return text
-  return text.replace(new RegExp(`(${terms.map(esc).join('|')})`, 'gi'), '<mark class="hl">$1</mark>')
+  if (!text || !terms.length) return [{ text, highlighted: false }]
+  const pattern = new RegExp(terms.map(esc).join('|'), 'gi')
+  const parts = []
+  let last = 0
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0
+    if (index > last) parts.push({ text: text.slice(last, index), highlighted: false })
+    parts.push({ text: match[0], highlighted: true })
+    last = index + match[0].length
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), highlighted: false })
+  return parts
 }
 
 function onShelf(bookId) { return shelf.value.some(b => b.bookId === bookId) }
@@ -132,10 +151,20 @@ function shelfUrl(bookId) {
           <div class="card-cover"><span class="cover-char">{{ cover(book.title) }}</span></div>
           <div class="card-body">
             <div class="title-row">
-              <div class="card-title" v-html="hl(book.title, query)"></div>
+              <div class="card-title">
+                <template v-for="(part, index) in highlightParts(book.title, query)" :key="index">
+                  <mark v-if="part.highlighted" class="hl">{{ part.text }}</mark>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </div>
               <button :class="['shelf-btn', 'card-shelf-btn', { active: onShelf(book.id) }]" @click.prevent="toggleShelf(book, $event)" :title="onShelf(book.id) ? 'Remove from shelf' : 'Add to shelf'">{{ onShelf(book.id) ? '★ On Shelf' : '☆ Add to Shelf' }}</button>
             </div>
-            <div class="card-author" v-html="hl(book.author || 'Unknown', query)"></div>
+            <div class="card-author">
+              <template v-for="(part, index) in highlightParts(book.author || 'Unknown', query)" :key="index">
+                <mark v-if="part.highlighted" class="hl">{{ part.text }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </div>
             <div class="card-meta">
               <span v-for="t in (book.tags || []).slice(0, 3)" :key="t" class="tag-pill">{{ t }}</span>
               <span>{{ book.total_chapters }} ch.</span>

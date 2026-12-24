@@ -1,10 +1,18 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import SearchIsland from '../components/SearchIsland.vue';
+import HomeBookList from '../components/HomeBookList.astro';
 import { getBooks, getEnglishBooks, getTagStats, getTagDisplay } from '../utils/data';
-import { getBookUrl, truncateDescription, slugify, getDefaultOgImage } from '../utils/seo';
+import { slugify, getDefaultOgImage } from '../utils/seo';
 
-const allBooks = await getBooks();
+const requestedPage = Astro.url.searchParams.get('page');
+if (requestedPage !== null && /^\d+$/.test(requestedPage)) {
+  const page = Number(requestedPage);
+  if (page >= 2) return Astro.redirect(`/page/${page}`, 301);
+  if (page === 1) return Astro.redirect('/', 301);
+}
+
+const allBooks = (await getBooks()) ?? [];
 const books = getEnglishBooks(allBooks);
 // Only the tags that carry real categories are inlined as links; see data.ts.
 const tagStats = getTagStats(books);
@@ -12,44 +20,17 @@ const tagStats = getTagStats(books);
 const INITIAL_TAGS = 15;
 const TAG_BATCH = 20;
 
-const PER_PAGE = 20;
-const page = Math.max(1, parseInt(Astro.url.searchParams.get('page') || '1', 10));
-const totalPages = Math.ceil(books.length / PER_PAGE);
-const pagedBooks = books.slice((page - 1) * PER_PAGE, page * PER_PAGE);
-
-// Folded page window: 1 … (page-2..page+2) … totalPages; negative markers = ellipses
-const pageWindow: number[] = [];
-if (totalPages > 1) {
-  const start = Math.max(2, page - 2);
-  const end = Math.min(totalPages - 1, page + 2);
-  if (start > 2) pageWindow.push(-1);
-  for (let p = start; p <= end; p++) pageWindow.push(p);
-  if (end < totalPages - 1) pageWindow.push(-2);
-  pageWindow.unshift(1);
-  pageWindow.push(totalPages);
-}
-
 const description = `Read free English novels online — ${books.length} books across Dark Academia, Romance, Fantasy, Thriller and more at Lyriq.`;
 
-const origin = Astro.url.origin;
+const origin = Astro.site?.origin ?? Astro.url.origin;
 
 const jsonLd = {
   '@context': 'https://schema.org',
   '@type': 'WebSite',
   name: 'Lyriq',
-  url: origin,
+  url: `${origin}/`,
   description,
-  potentialAction: {
-    '@type': 'SearchAction',
-    target: `${origin}/?q={search_term_string}`,
-    'query-input': 'required name=search_term_string',
-  },
 };
-
-function cover(title: string) {
-  const c = title.charAt(0);
-  return /[a-zA-Z]/.test(c) ? c.toUpperCase() : c;
-}
 ---
 <BaseLayout title="Home" description={description} canonicalUrl={`${origin}/`} jsonLd={jsonLd} ogImage={getDefaultOgImage(origin)}>
   <SearchIsland client:load />
@@ -70,50 +51,7 @@ function cover(title: string) {
     <button type="button" class="cat-btn cat-toggle-btn" id="tag-toggle-btn" aria-expanded="false" aria-label="Show more tags"><span class="caret">More</span></button>
   </div>
 
-  <div class="grid" id="home-grid">
-    {pagedBooks.map((book, i) => (
-      <a href={getBookUrl(book)} class="novel-card" style={`animation-delay:${i * 0.04}s`} data-astro-prefetch>
-        <div class="card-cover">
-          <span class="cover-char">{cover(book.title)}</span>
-        </div>
-        <div class="card-body">
-          <div class="title-row">
-            <div class="card-title">{book.title}</div>
-          </div>
-          <div class="card-author">{book.author || 'Unknown'}</div>
-          <div class="card-meta">
-            {(book.tags || []).slice(0, 3).map(t => <span class="tag-pill">{getTagDisplay(t)}</span>)}
-            <span>{book.total_chapters} ch.</span>
-          </div>
-          {book.intro && <div class="card-intro"><span class="intro-label">Intro:</span> {truncateDescription(book.intro, 120)}</div>}
-        </div>
-      </a>
-    ))}
-  </div>
-
-  {totalPages > 1 && (
-    <div class="pagination" id="home-pagination">
-      <a href={page > 1 ? `/?page=${page - 1}` : undefined} class="page-btn" aria-disabled={page === 1} class:list={['page-btn', { disabled: page === 1 }]}>‹ Prev</a>
-      {
-        pageWindow.map(p => (
-          p < 0
-            ? <span class="page-ellipsis" aria-hidden="true">…</span>
-            : <a href={`/?page=${p}`} class:list={['page-num', { active: p === page }]}>{p}</a>
-        ))
-      }
-      <a href={page < totalPages ? `/?page=${page + 1}` : undefined} class:list={['page-btn', { disabled: page === totalPages }]}>Next ›</a>
-      <span class="page-jump">
-        <select
-          aria-label="Jump to page"
-          onchange={`location.href='/?page=' + this.value`}
-        >
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-            <option value={p} selected={p === page}>Page {p}</option>
-          ))}
-        </select>
-      </span>
-    </div>
-  )}
+  <HomeBookList books={books.slice(0, 20)} currentPage={1} totalPages={Math.ceil(books.length / 20)} />
 
   <!-- 站点页脚（首页） -->
   <footer class="lyriq-footer">
@@ -127,27 +65,6 @@ function cover(title: string) {
 
 <style>
   .cat-count { font-size: 0.75em; opacity: 0.7; margin-left: 2px; }
-  .card-intro {
-    font-family: var(--font-body);
-    font-size: 0.73rem;
-    line-height: 1.45;
-    color: var(--text-muted);
-    margin-top: 6px;
-    padding: 6px 0 0;
-    border-top: 1px solid var(--border);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .intro-label { font-weight: 700; color: var(--gold); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; }
-  .novel-card { display:flex; align-items:stretch; text-decoration:none; color:inherit; }
-  .page-btn.disabled,
-  .page-btn[aria-disabled="true"] {
-    pointer-events: none;
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
 </style>
 
 <script>

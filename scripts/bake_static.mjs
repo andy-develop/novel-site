@@ -186,7 +186,7 @@ async function discoverPaths(baseUrl) {
   for (const loc of locs) {
     try {
       const pathname = new URL(loc).pathname;
-      if (pathname === '/' || pathname.startsWith('/tag/') || pathname.startsWith('/novel/')) {
+      if (pathname === '/' || /^\/page\/[2-9]\d*$/.test(pathname) || pathname.startsWith('/tag/') || pathname.startsWith('/novel/')) {
         paths.add(pathname);
       }
     } catch {
@@ -201,6 +201,9 @@ function pathToKey(pathname) {
   if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
 
   if (p === '/') return 'html/index.html';
+
+  const page = /^\/page\/([2-9]\d*)$/.exec(p);
+  if (page) return `html/page/${page[1]}.html`;
 
   const book = /^\/novel\/([A-Za-z0-9._-]+)$/.exec(p);
   if (book) return `html/novel/${book[1]}.html`;
@@ -221,7 +224,7 @@ function isBookPage(pathname) {
 }
 
 function isAlwaysRebaked(pathname) {
-  return pathname === '/' || pathname.startsWith('/tag/') || isBookPage(pathname);
+  return pathname === '/' || pathname.startsWith('/page/') || pathname.startsWith('/tag/') || isBookPage(pathname);
 }
 
 async function listExistingKeys(publisherUrl, key) {

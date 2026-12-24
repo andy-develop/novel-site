@@ -34,7 +34,8 @@ export function uniqueTagSlugs(books: Book[]): string[] {
 }
 
 export function planSitemap(books: Book[]): SitemapShard[] {
-  const metaCount = 1 + uniqueTagSlugs(books).length; // home page + tag pages
+  const homePages = Math.max(1, Math.ceil(books.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
+  const metaCount = homePages + uniqueTagSlugs(books).length; // home pages + tag pages
   const shards: SitemapShard[] = [];
 
   let current: SitemapShard = {
@@ -66,24 +67,26 @@ export function planSitemap(books: Book[]): SitemapShard[] {
 
 export interface SitemapEntry {
   loc: string;
-  lastmod: string;
+  lastmod?: string;
 }
 
-export function shardEntries(shard: SitemapShard, origin: string, lastmod: string, allBooks: Book[]): SitemapEntry[] {
+export function shardEntries(shard: SitemapShard, origin: string, allBooks: Book[]): SitemapEntry[] {
   const entries: SitemapEntry[] = [];
 
   if (shard.includeMeta) {
-    entries.push({ loc: `${origin}/`, lastmod });
+    const homePages = Math.max(1, Math.ceil(allBooks.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
+    entries.push({ loc: `${origin}/` });
+    for (let page = 2; page <= homePages; page++) entries.push({ loc: `${origin}/page/${page}` });
     for (const slug of uniqueTagSlugs(allBooks)) {
-      entries.push({ loc: `${origin}/tag/${slug}`, lastmod });
+      entries.push({ loc: `${origin}/tag/${slug}` });
     }
   }
 
   for (const book of shard.books) {
-    entries.push({ loc: `${origin}${getBookUrl(book)}`, lastmod });
+    entries.push({ loc: `${origin}${getBookUrl(book)}` });
     const chapters = Math.max(0, book.total_chapters || 0);
     for (let i = 1; i <= chapters; i++) {
-      entries.push({ loc: `${origin}${getChapterUrl(book, i)}`, lastmod });
+      entries.push({ loc: `${origin}${getChapterUrl(book, i)}` });
     }
   }
 
@@ -93,13 +96,13 @@ export function shardEntries(shard: SitemapShard, origin: string, lastmod: strin
 export function renderUrlset(entries: SitemapEntry[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${entries.map(e => `  <url>\n    <loc>${e.loc}</loc>\n    <lastmod>${e.lastmod}</lastmod>\n  </url>`).join('\n')}
+${entries.map(e => `  <url>\n    <loc>${e.loc}</loc>${e.lastmod ? `\n    <lastmod>${e.lastmod}</lastmod>` : ''}\n  </url>`).join('\n')}
 </urlset>`;
 }
 
-export function renderIndex(shards: SitemapShard[], origin: string, lastmod: string): string {
+export function renderIndex(shards: SitemapShard[], origin: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${shards.map(s => `  <sitemap>\n    <loc>${origin}/${s.name}</loc>\n    <lastmod>${lastmod}</lastmod>\n  </sitemap>`).join('\n')}
+${shards.map(s => `  <sitemap>\n    <loc>${origin}/${s.name}</loc>\n  </sitemap>`).join('\n')}
 </sitemapindex>`;
 }

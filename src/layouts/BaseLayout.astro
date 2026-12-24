@@ -2,6 +2,7 @@
 import GlobalControlsIsland from '../components/GlobalControlsIsland.vue';
 import FeedbackWidget from '../components/FeedbackWidget.vue';
 import { getDefaultOgImage } from '../utils/seo';
+import { safeJsonLd } from '../utils/jsonLd';
 
 export interface Props {
   title: string;
@@ -26,14 +27,15 @@ const {
 const siteTitle = title === 'Home' ? 'Lyriq — Read Free Novels Online' : `${title} — Lyriq`;
 const resolvedOgImage = ogImage || getDefaultOgImage(origin);
 const jsonLdArray = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
+const safeMetaContent = (value: string) => value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 ---
 <!doctype html>
 <html lang={lang}>
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{siteTitle}</title>
-  <meta name="description" content={description} />
+  <meta name="description" content={safeMetaContent(description)} />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK@0,9..144,400..600,0..100,0..1;1,9..144,400..600,0..100,0..1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -44,15 +46,15 @@ const jsonLdArray = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
   {canonicalUrl && <link rel="canonical" href={canonicalUrl} />}
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Lyriq" />
-  <meta property="og:title" content={siteTitle} />
-  <meta property="og:description" content={description} />
+  <meta property="og:title" content={safeMetaContent(siteTitle)} />
+  <meta property="og:description" content={safeMetaContent(description)} />
   <meta property="og:image" content={resolvedOgImage} />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content={siteTitle} />
-  <meta name="twitter:description" content={description} />
+  <meta name="twitter:title" content={safeMetaContent(siteTitle)} />
+  <meta name="twitter:description" content={safeMetaContent(description)} />
   <meta name="twitter:image" content={resolvedOgImage} />
   {jsonLdArray.map(item => (
-    <script type="application/ld+json" set:html={JSON.stringify(item)} />
+    <script type="application/ld+json" set:html={safeJsonLd(item)} />
   ))}
 </head>
 <body>

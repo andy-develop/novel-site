@@ -1,158 +1,154 @@
 import type { APIRoute } from 'astro';
-import { env as cfEnv } from 'cloudflare:workers';
+
+let cfEnv: Record<string, any> = {};
+try {
+  const workers = await import('cloudflare:workers');
+  cfEnv = workers.env ?? {};
+} catch {
+  // Node adapter has no Cloudflare bindings.
+}
 
 interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }
 
 interface Env {
   SESSION?: KVNamespaceLike;
   FEISHU_VERIFICATION_TOKEN?: string;
+  FEISHU_ENCRYPT_KEY?: string;
 }
 
 function getEnv(): Env {
-  return (cfEnv as Record<string, any>) as Env;
+  return cfEnv as Env;
 }
 
 function corsHeaders(origin = '*'): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'POST, OPTIONS, GET',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Lark-Signature, X-Lark-Request-Timestamp, X-Lark-Request-Nonce',
   };
 }
 
-async function logRequest(env: Env, label: string, request: Request, extra?: any) {
+async function logRequest(env: Env, label: string, request: Request): Promise<void> {
   if (!env.SESSION) return;
   try {
-    const bodyText = await request.clone().text();
-    const log = {
-      label,
-      time: new Date().toISOString(),
-      method: request.method,
-      url: request.url,
-      headers: Object.fromEntries(request.headers.entries()),
-      bodyText,
-      extra,
-    };
     await env.SESSION.put(
       `feishu_event_log:${Date.now()}:${label}`,
-      JSON.stringify(log),
+      JSON.stringify({ label, time: new Date().toISOString(), method: request.method }),
       { expirationTtl: 86400 }
     );
   } catch {}
 }
 
+function safeEqual(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let mismatch = 0;
+  for (let index = 0; index < left.length; index++) mismatch |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return mismatch === 0;
+}
+
+async function verifySignature(request: Request, body: string, encryptKey: string): Promise<boolean> {
+  const timestamp = request.headers.get('x-lark-request-timestamp') || '';
+  const nonce = request.headers.get('x-lark-request-nonce') || '';
+  const signature = request.headers.get('x-lark-signature') || '';
+  if (!/^\d{1,12}$/.test(timestamp) || !nonce || !/^[a-f\d]{64}$/i.test(signature)) return false;
+
+  const timestampMs = Number(timestamp) * 1000;
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 300_000) return false;
+
+  const bytes = new TextEncoder().encode(`${timestamp}${nonce}${encryptKey}${body}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const expected = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return safeEqual(signature.toLowerCase(), expected);
+}
+
+async function decryptEvent(encrypted: string, encryptKey: string): Promise<any | null> {
+  try {
+    const keyBytes = new TextEncoder().encode(encryptKey);
+    if (keyBytes.length !== 32) return null;
+    const cipherBytes = Uint8Array.from(atob(encrypted), character => character.charCodeAt(0));
+    if (cipherBytes.length <= 16 || cipherBytes.length % 16 !== 0) return null;
+    const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-CBC', false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: keyBytes.slice(0, 16) }, key, cipherBytes);
+    return JSON.parse(new TextDecoder().decode(plain));
+  } catch {
+    return null;
+  }
+}
+
+function jsonResponse(body: object, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
 export const OPTIONS: APIRoute = async ({ request }) => {
-  const origin = request.headers.get('origin') || '*';
-  return new Response(null, { status: 204, headers: corsHeaders(origin) });
+  return new Response(null, { status: 204, headers: corsHeaders(request.headers.get('origin') || '*') });
 };
 
 export const POST: APIRoute = async ({ request }) => {
   const env = getEnv();
-  const headers = { 'Content-Type': 'application/json' };
-
-  // Always log the raw request first
-  await logRequest(env, 'raw_post', request);
-
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
   let bodyText = '';
   try {
     bodyText = await request.text();
   } catch {
-    bodyText = '';
+    await logRequest(env, 'body_read_error', request);
+    return new Response(JSON.stringify({ error: 'Invalid request' }), { status: 400, headers });
   }
 
-  // Try to parse JSON very defensively
-  let body: any = {};
+  let body: any;
   try {
-    body = bodyText ? JSON.parse(bodyText) : {};
+    body = JSON.parse(bodyText);
   } catch {
-    await logRequest(env, 'json_parse_error', request, { bodyText });
-    // Even if JSON parse fails, try to echo any challenge pattern in the raw text
-    const challengeMatch = bodyText.match(/"challenge"\s*:\s*"([^"]+)"/);
-    if (challengeMatch) {
-      return new Response(JSON.stringify({ challenge: challengeMatch[1] }), { status: 200, headers });
-    }
-    return new Response(JSON.stringify({ error: 'Invalid JSON', received: bodyText.slice(0, 500) }), { status: 400, headers });
+    await logRequest(env, 'invalid_json', request);
+    return new Response(JSON.stringify({ error: 'Invalid request' }), { status: 400, headers });
   }
 
-  await logRequest(env, 'parsed', request, { body });
-
-  // URL verification challenge
   if (body?.type === 'url_verification') {
+    const token = env.FEISHU_VERIFICATION_TOKEN;
+    if (!token || typeof body.token !== 'string' || !safeEqual(body.token, token) || typeof body.challenge !== 'string') {
+      await logRequest(env, 'verification_rejected', request);
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 403, headers });
+    }
+    await logRequest(env, 'verification_accepted', request);
     return new Response(JSON.stringify({ challenge: body.challenge }), { status: 200, headers });
   }
 
-  // Optional: verify token from Feishu console
-  const token = env.FEISHU_VERIFICATION_TOKEN;
-  if (token && body?.token !== token) {
-    return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 403, headers });
+  const signatureValid = env.FEISHU_ENCRYPT_KEY
+    ? await verifySignature(request, bodyText, env.FEISHU_ENCRYPT_KEY)
+    : false;
+  const tokenValid = !!env.FEISHU_VERIFICATION_TOKEN && typeof body?.token === 'string'
+    && safeEqual(body.token, env.FEISHU_VERIFICATION_TOKEN);
+  const authorized = env.FEISHU_ENCRYPT_KEY ? signatureValid : tokenValid;
+  const eventBody = authorized && env.FEISHU_ENCRYPT_KEY && typeof body?.encrypt === 'string'
+    ? await decryptEvent(body.encrypt, env.FEISHU_ENCRYPT_KEY)
+    : body;
+  if (!authorized || eventBody?.type !== 'event_callback') {
+    await logRequest(env, 'callback_rejected', request);
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 403, headers });
   }
 
-  // Capture user open_id from messages sent to the bot
-  if (body?.type === 'event_callback') {
-    const event = body.event || {};
-    if (event?.type === 'im.message.receive_v1') {
-      const sender = event.sender?.sender_id;
-      const openId = sender?.open_id;
-      const userId = sender?.user_id;
-      const chatId = event.message?.chat_id;
-      let text = '';
+  await logRequest(env, 'callback_accepted', request);
+  const event = eventBody.event || {};
+  if (event?.type === 'im.message.receive_v1') {
+    const sender = event.sender?.sender_id;
+    if (sender?.open_id && env.SESSION) {
       try {
-        text = event.message?.content ? JSON.parse(event.message.content)?.text : '';
-      } catch {}
-
-      if (openId && env.SESSION) {
         await env.SESSION.put(
           'feishu_admin_open_id',
-          JSON.stringify({ open_id: openId, user_id: userId, chat_id: chatId, updated_at: Date.now() }),
+          JSON.stringify({ open_id: sender.open_id, user_id: sender.user_id, chat_id: event.message?.chat_id, updated_at: Date.now() }),
           { expirationTtl: 86400 * 30 }
         );
-      }
-
-      const lower = String(text || '').toLowerCase();
-      if (lower.includes('open_id') || lower.includes('id')) {
-        return new Response(
-          JSON.stringify({
-            challenge: '',
-            reply: `你的 open_id 是：${openId}\nchat_id 是：${chatId}`,
-          }),
-          { status: 200, headers }
-        );
-      }
+      } catch {}
     }
   }
 
   return new Response(JSON.stringify({ challenge: '' }), { status: 200, headers });
 };
 
-export const GET: APIRoute = async ({ request }) => {
-  const env = getEnv();
-  const url = new URL(request.url);
-  const challenge = url.searchParams.get('challenge');
-
-  // Feishu sometimes probes with GET before POST verification
-  if (challenge) {
-    return new Response(JSON.stringify({ challenge }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
-  let stored = null;
-  let logs: string[] = [];
-  try {
-    stored = env.SESSION ? await env.SESSION.get('feishu_admin_open_id') : null;
-    if (env.SESSION) {
-      const list = await env.SESSION.list({ prefix: 'feishu_event_log:' });
-      logs = list.keys.map((k) => k.name).slice(-20);
-    }
-  } catch {
-    stored = null;
-  }
-  return new Response(
-    JSON.stringify({ ok: true, has_open_id: !!stored, detail: stored ? JSON.parse(stored) : null, recent_logs: logs }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } }
-  );
+export const GET: APIRoute = async () => {
+  return jsonResponse({ error: 'Not found' }, 404);
 };

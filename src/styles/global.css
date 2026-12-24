@@ -959,7 +959,7 @@ body.dark-mode .tag-pill {
   .cover-char { font-size: 1.2rem; }
   .reader { padding: var(--space-md) var(--space-sm) 60px; }
   .reader h1 { font-size: 1.4rem; }
-  .content { font-size: 1rem; line-height: 1.8; }
+  .content { font-size: var(--reader-font-size, 1rem); line-height: 1.8; }
   .hero-marquee { margin: var(--space-md) auto; }
   .hero-marquee h1 { font-size: var(--text-display-s); }
   .header-inner { padding: 0 var(--space-sm); gap: var(--space-2xs); }

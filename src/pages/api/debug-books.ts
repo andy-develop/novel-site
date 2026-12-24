@@ -3,7 +3,7 @@ import { getBooks } from '../../utils/data';
 
 export const GET: APIRoute = async () => {
   try {
-    const allBooks = await getBooks();
+    const allBooks = (await getBooks()) ?? [];
     const ids = allBooks.map(b => b.id);
     const has29 = allBooks.some(b => b.id === 29);
     const b29 = allBooks.find(b => b.id === 29);

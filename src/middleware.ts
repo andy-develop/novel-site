@@ -35,18 +35,20 @@ function edgeCacheControl(existing: string | null, pathname: string): string {
 export const onRequest = defineMiddleware(async (context, next) => {
   const { request, url } = context;
   const cache = (globalThis as any).caches?.default as Cache | undefined;
+  const debug = url.searchParams.has('debug');
+  const hasQuery = url.search.length > 0;
 
   const cacheable =
     !!cache &&
     request.method === 'GET' &&
     !url.pathname.startsWith('/api/') &&
-    !url.pathname.startsWith('/cdn-cgi/');
+    !url.pathname.startsWith('/cdn-cgi/') &&
+    (!hasQuery || debug);
 
   if (!cacheable) return next();
 
   const key = new Request(url.toString(), { method: 'GET' });
   // ?debug=1 forces a fresh render and reports timing; it never touches the cache.
-  const debug = url.searchParams.has('debug');
   const startedAt = Date.now();
 
   const hit = debug ? null : await cache!.match(key);
@@ -60,7 +62,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   }
 
   // Fast path: serve prebuilt static HTML from R2 without SSR rendering.
-  if (!debug) {
+  if (!debug && !hasQuery) {
     const htmlKey = htmlKeyFor(url.pathname);
     if (htmlKey) {
       const baked = await getBakedHtml(htmlKey);
