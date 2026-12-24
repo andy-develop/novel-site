@@ -1,7 +1,10 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import DanmakuEngine from '../../../components/vue/DanmakuEngine.vue';
+// Astro's checker does not resolve this Vue SFC's generated default export.
+// @ts-expect-error The Vue integration compiles the SFC before runtime.
 import CharacterDossierOverlay from '../../../components/vue/CharacterDossierOverlay.vue';
+// @ts-expect-error The Vue integration compiles the SFC before runtime.
 import SaveBookIsland from '../../../components/SaveBookIsland.vue';
 import { getBooks, getCatalog, getChapter, getCharacters, isHidden } from '../../../utils/data';
 import { getBookSlug, findBookBySlug, getCanonicalChapterUrl, getBookUrl, truncateDescription, getBookLang, getCoverImageUrl, buildBreadcrumbList } from '../../../utils/seo';
@@ -13,7 +16,7 @@ const allBooks = (await getBooks()) ?? [];
 const origin = Astro.site?.origin ?? Astro.url.origin;
 
 // Legacy numeric IDs redirect 301 to canonical slug URL
-const numericId = /^\d+$/.test(slug) ? parseInt(slug, 10) : null;
+const numericId = typeof slug === 'string' && /^\d+$/.test(slug) ? parseInt(slug, 10) : null;
 if (numericId) {
   const legacyBook = allBooks.find(b => b.id === numericId);
   if (legacyBook) {

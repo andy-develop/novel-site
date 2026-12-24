@@ -24,5 +24,8 @@ export function htmlKeyFor(pathname: string): string | null {
   const tag = /^\/tag\/([A-Za-z0-9._-]+)$/.exec(p);
   if (tag) return `html/tag/${tag[1]}.html`;
 
+  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([2-9]\d*)$/.exec(p);
+  if (tagPage) return `html/tag/${tagPage[1]}/page/${tagPage[2]}.html`;
+
   return null;
 }

@@ -139,7 +139,7 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   border-radius: 6px;
   text-decoration: none;
-  transition: all 0.15s;
+  transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
 }
 .node-link:hover {
   border-color: var(--gold-dim);
@@ -158,7 +158,7 @@ onUnmounted(() => {
 }
 .node-link:hover .node-arrow { transform: translateX(3px); }
 .slide-up-enter-active, .slide-up-leave-active {
-  transition: all 0.25s cubic-bezier(0.16,1,0.3,1);
+  transition: transform var(--dur-med) var(--ease-out), opacity var(--dur-med) var(--ease-out);
 }
 .slide-up-enter-from, .slide-up-leave-to {
   transform: translate(-50%, 100%);

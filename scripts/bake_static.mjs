@@ -166,10 +166,23 @@ async function fetchSitemapText(url, label) {
   throw lastError;
 }
 
-async function discoverPaths(baseUrl) {
+async function fetchText(url, label, accept) {
+  const res = await timedFetch(url, { headers: { Accept: accept } }, 60_000);
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`${label} returned status ${res.status}`);
+  }
+  return res.text;
+}
+
+async function discoverPaths(baseUrl, baseOrigin) {
   const indexUrl = `${baseUrl}/sitemap.xml`;
   const indexXml = await fetchSitemapText(indexUrl, 'sitemap index');
   const indexLocs = extractLocs(indexXml);
+  const seoItems = [{
+    key: 'seo/sitemap.xml',
+    body: indexXml.split(baseOrigin).join(PUBLIC_ORIGIN),
+    contentType: 'application/xml; charset=utf-8',
+  }];
 
   let locs = indexLocs;
   if (/<sitemapindex\b/i.test(indexXml)) {
@@ -177,6 +190,14 @@ async function discoverPaths(baseUrl) {
     for (const loc of indexLocs) {
       const shardUrl = new URL(loc, `${baseUrl}/`).toString();
       const shardXml = await fetchSitemapText(shardUrl, `sitemap shard ${shardUrl}`);
+      const shardPath = new URL(shardUrl).pathname.replace(/^\//, '');
+      if (/^sitemap-\d+\.xml$/.test(shardPath)) {
+        seoItems.push({
+          key: `seo/${shardPath}`,
+          body: shardXml.split(baseOrigin).join(PUBLIC_ORIGIN),
+          contentType: 'application/xml; charset=utf-8',
+        });
+      }
       shardLocs.push(...extractLocs(shardXml));
     }
     locs = shardLocs;
@@ -193,7 +214,14 @@ async function discoverPaths(baseUrl) {
       // Ignore malformed <loc> values.
     }
   }
-  return Array.from(paths).sort();
+  const searchIndex = await fetchText(`${baseUrl}/search-index.json`, 'search index', 'application/json,*/*');
+  seoItems.push({
+    key: 'seo/search-index.json',
+    body: searchIndex,
+    contentType: 'application/json; charset=utf-8',
+  });
+
+  return { paths: Array.from(paths).sort(), seoItems };
 }
 
 function pathToKey(pathname) {
@@ -213,6 +241,9 @@ function pathToKey(pathname) {
 
   const tag = /^\/tag\/([A-Za-z0-9._-]+)$/.exec(p);
   if (tag) return `html/tag/${tag[1]}.html`;
+
+  const tagPage = /^\/tag\/([A-Za-z0-9._-]+)\/page\/([2-9]\d*)$/.exec(p);
+  if (tagPage) return `html/tag/${tagPage[1]}/page/${tagPage[2]}.html`;
 
   return null;
 }
@@ -394,12 +425,12 @@ async function main() {
   const baseOrigin = new URL(baseUrl).origin;
   const publisherUrl = opts.publisher.replace(/\/+$/, '');
 
-  const sitemapPaths = await discoverPaths(baseUrl);
+  const { paths: sitemapPaths, seoItems } = await discoverPaths(baseUrl, baseOrigin);
 
   let jobs;
   let skippedExisting = 0;
 
-  if (opts.mode === 'full') {
+  if (opts.mode === 'full' || opts.dry) {
     jobs = sitemapPaths.slice();
   } else {
     const existing = await listExistingKeys(publisherUrl, opts.key);
@@ -485,8 +516,41 @@ async function main() {
   // the main throughput knob on CI runners.
   await mapWithConcurrency(chunks, opts.uploadConcurrency, handleChunk);
 
+  let seoUploaded = 0;
+  for (const item of seoItems) {
+    const bytes = Buffer.byteLength(item.body, 'utf8');
+    console.log(`[seo] upload plan key=${item.key} bytes=${bytes} content_type=${item.contentType}${opts.dry ? ' dry=true' : ''}`);
+    if (opts.dry) continue;
+    const ok = await uploadBatch(publisherUrl, opts.key, [item]);
+    if (ok) seoUploaded++;
+    else failed++;
+  }
+
+  if (!opts.dry && failed === 0) {
+    const version = new Date().toISOString();
+    const versionUrl = new URL(`${publisherUrl}/`);
+    versionUrl.searchParams.set('key', 'html/_version');
+    versionUrl.searchParams.set('contentType', 'text/plain; charset=utf-8');
+    versionUrl.searchParams.set('cc', 'no-store');
+    const res = await timedFetch(versionUrl.toString(), {
+      method: 'PUT',
+      headers: { 'x-publish-key': opts.key, 'content-type': 'text/plain; charset=utf-8' },
+      body: version,
+    }, 30_000);
+    if (res.status >= 200 && res.status < 300) {
+      console.log(`[version] published html/_version=${version}`);
+    } else {
+      failed++;
+      console.error(`[version] publish failed status=${res.status} body=${res.text.slice(0, 500)}`);
+    }
+  } else if (opts.dry) {
+    console.log('[version] would publish html/_version after successful uploads');
+  } else {
+    console.error('[version] skipped because one or more uploads failed');
+  }
+
   console.log(
-    `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} skipped_existing=${skippedExisting} skipped_404=${skipped404} failed=${failed}`,
+    `baked total=${total} rendered=${renderedOk} uploaded=${uploaded} seo=${seoUploaded}/${seoItems.length} skipped_existing=${skippedExisting} skipped_404=${skipped404} failed=${failed}`,
   );
   // A handful of catalog URLs are permanently unrenderable (404 chapters listed
   // in the sitemap, one broken book returning 500); only fail the job when the

@@ -17,6 +17,35 @@ const DEFAULT_SMAXAGE = 21_600; // 6 h — home/tag/book pages change as books p
 const CHAPTER_SMAXAGE = 604_800; // 7 d — a chapter's HTML never changes once written
 const NOT_FOUND_SMAXAGE = 3_600; // 1 h — 404 pages; keeps junk crawler URLs from re-rendering
 const DEFAULT_SWR = 86_400;
+const HTML_VERSION_REFRESH_MS = 60_000;
+
+let htmlVersion = '';
+let htmlVersionFetchedAt = 0;
+let htmlVersionRefresh: Promise<void> | null = null;
+
+/** Refresh the R2 publish marker in the background; a failed read never delays a page. */
+function currentHtmlVersion(context?: { waitUntil?: (promise: Promise<unknown>) => void }): string {
+  if (Date.now() - htmlVersionFetchedAt >= HTML_VERSION_REFRESH_MS && !htmlVersionRefresh) {
+    htmlVersionRefresh = getBakedHtml('html/_version')
+      .then(value => {
+        if (value?.trim()) htmlVersion = value.trim().slice(0, 200);
+      })
+      .catch(() => {})
+      .finally(() => {
+        htmlVersionFetchedAt = Date.now();
+        htmlVersionRefresh = null;
+      });
+    context?.waitUntil?.(htmlVersionRefresh);
+  }
+  return htmlVersion;
+}
+
+function seoKeyFor(pathname: string): string | null {
+  if (pathname === '/sitemap.xml') return 'seo/sitemap.xml';
+  if (/^\/sitemap-\d+\.xml$/.test(pathname)) return `seo${pathname}`;
+  if (pathname === '/search-index.json') return 'seo/search-index.json';
+  return null;
+}
 
 /**
  * Chapter URLs (`/novel/<slug>/<chapterId>`) are immutable: corrections are rare
@@ -45,13 +74,17 @@ export const onRequest = defineMiddleware(async (context, next) => {
     !url.pathname.startsWith('/cdn-cgi/') &&
     (!hasQuery || debug);
 
-  if (!cacheable) return next();
+  const seoKey = !hasQuery && request.method === 'GET' ? seoKeyFor(url.pathname) : null;
+  if (!cacheable && !seoKey) return next();
 
-  const key = new Request(url.toString(), { method: 'GET' });
+  // The query is added only to the Cache API key, never to the public request or response.
+  const cacheUrl = new URL(url);
+  cacheUrl.searchParams.set('__v', cache ? currentHtmlVersion((context.locals as any).cfContext) : '');
+  const key = new Request(cacheUrl.toString(), { method: 'GET' });
   // ?debug=1 forces a fresh render and reports timing; it never touches the cache.
   const startedAt = Date.now();
 
-  const hit = debug ? null : await cache!.match(key);
+  const hit = debug || !cacheable || !cache ? null : await cache.match(key);
   if (hit) {
     // Cache API responses have immutable headers; copy them so the runtime can
     // still set its own response headers.
@@ -60,6 +93,30 @@ export const onRequest = defineMiddleware(async (context, next) => {
     headers.set('X-Lyriq-Cache', 'hit');
     return new Response(hit.body, { status: hit.status, headers });
   }
+
+  // SEO payloads are generated during the bake and bypass the heavy dynamic routes.
+  if (seoKey) {
+    const seo = await getBakedHtml(seoKey);
+    if (seo !== null) {
+      const headers = new Headers({
+        'content-type': seoKey.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'application/json; charset=utf-8',
+        'cache-control': `public, max-age=0, s-maxage=${DEFAULT_SMAXAGE}, stale-while-revalidate=${DEFAULT_SWR}`,
+        'X-Lyriq-Source': 'r2',
+        'X-Lyriq-Cache': 'miss',
+      });
+      const out = new Response(seo, { status: 200, headers });
+      if (cache) {
+        try {
+          await cache.put(key, out.clone());
+        } catch {
+          // A failed cache write must not break the response.
+        }
+      }
+      return out;
+    }
+  }
+
+  if (!cacheable) return next();
 
   // Fast path: serve prebuilt static HTML from R2 without SSR rendering.
   if (!debug && !hasQuery) {

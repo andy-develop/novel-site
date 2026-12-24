@@ -5,6 +5,47 @@
  * studied: yes · DNA-source: redesign 2026-07-18
  */
 
+@font-face {
+  font-family: "Fraunces";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/fraunces-latin-variable.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fraunces";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/fraunces-latin-ext-variable.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Fraunces";
+  font-style: italic;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/fraunces-latin-italic-variable.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin-variable.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin-ext-variable.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   /* ── Color ── */
   --color-paper:      oklch(97% 0.012 60);
@@ -26,7 +67,7 @@
   --border: var(--color-rule);
   --text: var(--color-ink);
   --text-dim: var(--color-ink-2);
-  --text-muted: var(--color-ink-3);
+  --text-muted: var(--color-ink-2);
   --gold: var(--color-accent);
   --gold-dim: var(--color-accent-soft);
 
@@ -182,13 +223,13 @@ header {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-.search-wrap input::placeholder { color: var(--color-ink-3); }
+.search-wrap input::placeholder { color: var(--color-ink-2); }
 .search-wrap .icon {
   position: absolute;
   left: var(--space-sm);
   top: 50%;
   transform: translateY(-50%);
-  color: var(--color-ink-3);
+  color: var(--color-ink-2);
   font-size: 0.8rem;
   pointer-events: none;
 }
@@ -229,7 +270,7 @@ header {
   font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--color-ink-3);
+  color: var(--color-ink-2);
   margin-top: var(--space-md);
   display: inline-flex;
   align-items: center;
@@ -341,7 +382,7 @@ header {
 .history-time {
   font-family: var(--font-ui);
   font-size: 0.75rem;
-  color: var(--color-ink-3);
+  color: var(--color-ink-2);
   margin-left: auto;
   flex-shrink: 0;
 }
@@ -462,7 +503,7 @@ header {
   padding: var(--space-2xs) 0;
   margin: 0;
 }
-.intro-placeholder { color: var(--color-ink-3); font-style: italic; }
+.intro-placeholder { color: var(--color-ink-2); font-style: italic; }
 
 .start-btn {
   display: inline-block;
@@ -622,7 +663,7 @@ mark.hl {
 }
 .page-ellipsis {
   padding: var(--space-3xs) var(--space-2xs);
-  color: var(--color-ink-3);
+  color: var(--color-ink-2);
   font-family: var(--font-ui);
   font-size: 0.78rem;
   user-select: none;
@@ -917,7 +958,7 @@ body.dark-mode {
   --border: var(--color-rule);
   --text: var(--color-ink);
   --text-dim: var(--color-ink-2);
-  --text-muted: var(--color-ink-3);
+  --text-muted: var(--color-ink-2);
   --gold: var(--color-accent);
   --gold-dim: var(--color-accent-soft);
 

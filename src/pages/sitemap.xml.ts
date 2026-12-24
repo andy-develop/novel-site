@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
-import { getBooks, getEnglishBooks } from '../utils/data';
-import { planSitemap, renderIndex } from '../utils/sitemap';
+import { getBooks, getEnglishBooks, hasLocalDataSource } from '../utils/data';
+import { getCatalogChapterIds, planSitemap, renderIndex } from '../utils/sitemap';
 
 /**
  * Sitemap index. The catalog is ~2,000 books and ~75,000 chapters, which is
@@ -28,7 +28,8 @@ export const GET: APIRoute = async ({ request }) => {
   }
 
   const books = getEnglishBooks((await getBooks()) ?? []);
-  const xml = renderIndex(planSitemap(books), origin);
+  const chapterIdsByBook = hasLocalDataSource ? await getCatalogChapterIds(books) : undefined;
+  const xml = renderIndex(planSitemap(books, chapterIdsByBook), origin);
 
   const response = new Response(xml, {
     headers: {

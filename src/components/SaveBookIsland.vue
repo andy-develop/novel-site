@@ -162,40 +162,35 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .save-book-btn {
-  position: fixed;
-  top: 16px;
-  right: 168px;
-  z-index: 190;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 7px 14px;
-  background: rgba(250, 248, 245, 0.85);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--border, rgba(43, 36, 24, 0.12));
+  background: var(--color-paper-2);
+  border: 1px solid var(--color-rule);
   border-radius: 20px;
   font-family: var(--font-ui, inherit);
   font-size: 0.78rem;
   font-weight: 600;
-  color: var(--text-dim, #6f6452);
+  color: var(--color-ink-2);
   cursor: pointer;
   line-height: 1;
   box-shadow: 0 2px 10px rgba(43, 36, 24, 0.06);
-  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  transition: color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
 }
 .save-book-btn:hover {
-  color: var(--gold, #8a6d2f);
-  background: var(--gold-dim, rgba(138, 109, 47, 0.12));
-  border-color: var(--gold, #8a6d2f);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
 }
 .save-book-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 .save-book-btn:disabled:hover {
-  color: var(--text-dim, #6f6452);
-  background: rgba(250, 248, 245, 0.85);
-  border-color: var(--border, rgba(43, 36, 24, 0.12));
+  color: var(--color-ink-2);
+  background: var(--color-paper-2);
+  border-color: var(--color-rule);
 }
 .save-book-btn.saved {
   color: #2e7d32;
@@ -221,7 +216,7 @@ onBeforeUnmount(() => {
 .sb-icon.spin {
   width: 11px;
   height: 11px;
-  border: 2px solid var(--text-dim, #6f6452);
+  border: 2px solid var(--color-ink-2);
   border-top-color: transparent;
   border-radius: 50%;
   font-size: 0;
@@ -232,11 +227,7 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
-  .save-book-btn {
-    top: 10px;
-    right: 148px;
-    padding: 6px 10px;
-  }
+  .save-book-btn { padding: 6px 10px; }
   .sb-label {
     max-width: 74px;
     overflow: hidden;

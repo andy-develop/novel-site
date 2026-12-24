@@ -8,6 +8,9 @@ const isSuccess = ref(false);
 const content = ref('');
 const errorMsg = ref('');
 const textareaRef = ref(null);
+const triggerRef = ref(null);
+const modalRef = ref(null);
+let returnFocusElement = null;
 
 let lastScrollY = 0;
 let scrollTicking = false;
@@ -71,18 +74,43 @@ function saveUserName(name) {
 }
 
 function toggle() {
-  isOpen.value = !isOpen.value;
-  if (isOpen.value) {
-    isSuccess.value = false;
-    errorMsg.value = '';
-    nextTick(() => {
-      textareaRef.value?.focus();
-    });
-  }
+  if (isOpen.value) return close();
+  returnFocusElement = document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.value;
+  isOpen.value = true;
+  isSuccess.value = false;
+  errorMsg.value = '';
+  nextTick(() => textareaRef.value?.focus());
 }
 
 function close() {
   isOpen.value = false;
+  nextTick(() => (returnFocusElement || triggerRef.value)?.focus?.());
+}
+
+function handleDialogKeydown(event) {
+  if (!isOpen.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    close();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+  const focusable = Array.from(modalRef.value?.querySelectorAll('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])') || [])
+    .filter(element => !element.hidden);
+  if (!focusable.length) {
+    event.preventDefault();
+    modalRef.value?.focus();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && (document.activeElement === first || !modalRef.value?.contains(document.activeElement))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || !modalRef.value?.contains(document.activeElement))) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 function handleScroll() {
@@ -143,7 +171,7 @@ async function submit() {
       isSuccess.value = true;
       content.value = '';
       setTimeout(() => {
-        isOpen.value = false;
+        close();
         setTimeout(() => { isSuccess.value = false; }, 300);
       }, 1800);
     } else {
@@ -161,12 +189,14 @@ function onBackdropClick(e) {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', handleDialogKeydown);
   window.addEventListener('scroll', handleScroll, { passive: true });
   window.addEventListener('touchstart', handleTouchStart, { passive: true });
   window.addEventListener('touchmove', handleTouchMove, { passive: true });
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleDialogKeydown);
   window.removeEventListener('scroll', handleScroll);
   window.removeEventListener('touchstart', handleTouchStart);
   window.removeEventListener('touchmove', handleTouchMove);
@@ -177,6 +207,7 @@ onUnmounted(() => {
   <div class="feedback-widget">
     <!-- Floating trigger -->
     <button
+      ref="triggerRef"
       class="feedback-trigger"
       :class="{ hidden: isHidden }"
       @click="toggle"
@@ -192,7 +223,7 @@ onUnmounted(() => {
     <!-- Modal -->
     <Teleport to="body">
       <div v-if="isOpen" class="feedback-backdrop" @click="onBackdropClick">
-        <div class="feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
+        <div ref="modalRef" class="feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title" tabindex="-1">
           <div class="feedback-header">
             <h4 id="feedback-title">Feedback</h4>
             <button class="feedback-close" @click="close" aria-label="Close">×</button>
@@ -244,7 +275,7 @@ onUnmounted(() => {
   padding: 10px 16px 10px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: rgba(250, 248, 245, 0.72);
+  background: var(--color-paper-2);
   backdrop-filter: blur(14px) saturate(1.2);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
   color: var(--text-dim);
@@ -290,7 +321,7 @@ onUnmounted(() => {
 
 .feedback-modal {
   width: min(320px, calc(100vw - 36px));
-  background: var(--bg);
+  background: var(--color-paper);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 16px;
@@ -441,9 +472,9 @@ onUnmounted(() => {
 
 /* Dark mode */
 :global(body.dark-mode) .feedback-trigger {
-  background: rgba(31, 30, 28, 0.75);
+  background: var(--color-paper-2);
   color: var(--text-dim);
-  border-color: rgba(227, 221, 210, 0.1);
+  border-color: var(--color-rule);
 }
 :global(body.dark-mode) .feedback-trigger:hover,
 :global(body.dark-mode) .feedback-trigger:focus-visible {
@@ -453,10 +484,10 @@ onUnmounted(() => {
 }
 :global(body.dark-mode) .feedback-modal {
   background: var(--bg-card);
-  border-color: rgba(227, 221, 210, 0.1);
+  border-color: var(--color-rule);
 }
 :global(body.dark-mode) .feedback-modal textarea {
-  background: rgba(21, 20, 19, 0.6);
+  background: var(--color-paper);
   color: var(--text);
 }
 

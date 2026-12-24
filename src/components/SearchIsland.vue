@@ -122,7 +122,7 @@ function shelfUrl(bookId) {
       <a href="/" class="logo"><span>L</span>YRIQ</a>
       <div class="search-wrap">
         <span class="icon">⌕</span>
-        <input type="search" v-model="query" placeholder="Search by title, author, or synopsis..." @focus="ensureIndex" @input="ensureIndex" />
+        <input type="search" v-model="query" aria-label="Search novels by title, author, or synopsis" placeholder="Search by title, author, or synopsis..." @focus="ensureIndex" @input="ensureIndex" />
         <button v-if="hasSearch" class="search-clear" @click="query = ''" aria-label="Clear search">×</button>
       </div>
     </div>

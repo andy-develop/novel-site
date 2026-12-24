@@ -24,10 +24,10 @@ export const GET: APIRoute = async () => {
     }, null, 2), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
     });
-  } catch (e: any) {
-    return new Response(JSON.stringify({ error: e.message, stack: e.stack }), {
+  } catch {
+    return new Response(JSON.stringify({ error: 'Unable to load book diagnostics.' }), {
       status: 500,
-      headers: { 'Content-Type': 'application/json' }
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
     });
   }
 };

@@ -22,7 +22,7 @@ const description = `Page ${pageNumber} of free English novels at Lyriq.`;
 ---
 {validPage ? (
   <BaseLayout title={`Home — Page ${pageNumber}`} description={description} canonicalUrl={canonicalUrl}>
-    <SearchIsland client:load />
+    <SearchIsland indexUrl="/search-index.json" client:load />
     <section class="hero-marquee" aria-label="Library page">
       <h1>Stories that <em>keep you up</em> past 2am.</h1>
       <p>Browse more free novels — page {pageNumber} of {totalPages}.</p>

@@ -1,5 +1,5 @@
 import type { Book } from './data';
-import { getTagStats } from './data';
+import { getBooksByTag, getCatalog, getTagStats, type Catalog } from './data';
 import { getBookUrl, getChapterUrl, slugify } from './seo';
 
 /**
@@ -17,6 +17,51 @@ export interface SitemapShard {
   /** Home + tag URLs are only emitted once, in the first shard. */
   includeMeta: boolean;
   urlCount: number;
+  /** Present when local catalogs were loaded during the bake-time SSR pass. */
+  chapterIdsByBook?: ReadonlyMap<number, number[]>;
+}
+
+let cachedCatalogIds: Map<number, number[]> | null = null;
+let cachedCatalogBookIds = '';
+let cachedCatalogIdsAt = 0;
+
+/**
+ * Load real chapter IDs for local pre-bakes. Worker sitemap fallback deliberately
+ * uses total_chapters to avoid thousands of R2 reads during a dynamic request.
+ */
+export async function getCatalogChapterIds(books: Book[]): Promise<Map<number, number[]>> {
+  const bookIds = books.map(book => book.id).join(',');
+  if (cachedCatalogIds && cachedCatalogBookIds === bookIds && Date.now() - cachedCatalogIdsAt < 60_000) {
+    return cachedCatalogIds;
+  }
+
+  const result = new Map<number, number[]>();
+  let next = 0;
+  const workers = Array.from({ length: Math.min(24, books.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= books.length) return;
+      const book = books[index];
+      const catalog: Catalog | null = await getCatalog(book.id);
+      result.set(book.id, catalog?.chapters.map(chapter => chapter.chapter_id) ?? []);
+    }
+  });
+  await Promise.all(workers);
+
+  cachedCatalogIds = result;
+  cachedCatalogBookIds = bookIds;
+  cachedCatalogIdsAt = Date.now();
+  return result;
+}
+
+function chapterIdsFor(book: Book, chapterIdsByBook?: ReadonlyMap<number, number[]>): number[] {
+  if (chapterIdsByBook?.has(book.id)) return chapterIdsByBook.get(book.id) ?? [];
+  // Dynamic Worker fallback: local catalogs are not loaded to avoid 2k+ requests.
+  return Array.from({ length: Math.max(0, book.total_chapters || 0) }, (_, index) => index + 1);
+}
+
+function tagPageCount(books: Book[], tag: string): number {
+  return Math.ceil(getBooksByTag(books, tag).length / 30);
 }
 
 /**
@@ -33,9 +78,10 @@ export function uniqueTagSlugs(books: Book[]): string[] {
   return Array.from(seen).sort();
 }
 
-export function planSitemap(books: Book[]): SitemapShard[] {
+export function planSitemap(books: Book[], chapterIdsByBook?: ReadonlyMap<number, number[]>): SitemapShard[] {
   const homePages = Math.max(1, Math.ceil(books.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
-  const metaCount = homePages + uniqueTagSlugs(books).length; // home pages + tag pages
+  const tagPages = getTagStats(books).reduce((total, { tag }) => total + tagPageCount(books, tag), 0);
+  const metaCount = homePages + tagPages;
   const shards: SitemapShard[] = [];
 
   let current: SitemapShard = {
@@ -43,10 +89,11 @@ export function planSitemap(books: Book[]): SitemapShard[] {
     books: [],
     includeMeta: true,
     urlCount: metaCount,
+    chapterIdsByBook,
   };
 
   for (const book of books) {
-    const chapters = Math.max(0, book.total_chapters || 0);
+    const chapters = chapterIdsFor(book, chapterIdsByBook).length;
     const cost = 1 + chapters; // book page + its chapter pages
     if (current.urlCount + cost > MAX_URLS_PER_SHARD && current.books.length > 0) {
       shards.push(current);
@@ -55,6 +102,7 @@ export function planSitemap(books: Book[]): SitemapShard[] {
         books: [],
         includeMeta: false,
         urlCount: 0,
+        chapterIdsByBook,
       };
     }
     current.books.push(book);
@@ -77,16 +125,19 @@ export function shardEntries(shard: SitemapShard, origin: string, allBooks: Book
     const homePages = Math.max(1, Math.ceil(allBooks.filter(book => book.lang === 'english' || book.lang === 'en').length / 20));
     entries.push({ loc: `${origin}/` });
     for (let page = 2; page <= homePages; page++) entries.push({ loc: `${origin}/page/${page}` });
-    for (const slug of uniqueTagSlugs(allBooks)) {
+    for (const tag of getTagStats(allBooks).map(stat => stat.tag)) {
+      const slug = slugify(tag);
+      const pages = tagPageCount(allBooks, tag);
+      if (pages < 1) continue;
       entries.push({ loc: `${origin}/tag/${slug}` });
+      for (let page = 2; page <= pages; page++) entries.push({ loc: `${origin}/tag/${slug}/page/${page}` });
     }
   }
 
   for (const book of shard.books) {
     entries.push({ loc: `${origin}${getBookUrl(book)}` });
-    const chapters = Math.max(0, book.total_chapters || 0);
-    for (let i = 1; i <= chapters; i++) {
-      entries.push({ loc: `${origin}${getChapterUrl(book, i)}` });
+    for (const chapterId of chapterIdsFor(book, shard.chapterIdsByBook)) {
+      entries.push({ loc: `${origin}${getChapterUrl(book, chapterId)}` });
     }
   }
 

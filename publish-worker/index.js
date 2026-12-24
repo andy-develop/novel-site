@@ -116,8 +116,9 @@ export default {
       if (!key) return new Response("key required", { status: 400 });
       const body = await request.arrayBuffer();
       const cc = url.searchParams.get("cc") || "public, max-age=31536000, immutable";
+      const contentType = url.searchParams.get("contentType") || "application/json";
       await env.R2_BUCKET.put(key, body, {
-        httpMetadata: { contentType: "application/json", cacheControl: cc },
+        httpMetadata: { contentType, cacheControl: cc },
       });
       return Response.json({ ok: true, key, bytes: body.byteLength, cacheControl: cc });
     }

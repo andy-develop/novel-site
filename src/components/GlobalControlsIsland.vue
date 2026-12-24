@@ -54,9 +54,9 @@ function toggleDark() { darkMode.value = !darkMode.value }
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  background: rgba(250, 248, 245, 0.85);
+  background: var(--color-paper-2);
   backdrop-filter: blur(10px);
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-rule);
   border-radius: 20px;
 }
 .ctrl-btn {

@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
-import { getBooks, getEnglishBooks } from '../utils/data';
-import { renderUrlset, planSitemap, shardEntries } from '../utils/sitemap';
+import { getBooks, getEnglishBooks, hasLocalDataSource } from '../utils/data';
+import { getCatalogChapterIds, renderUrlset, planSitemap, shardEntries } from '../utils/sitemap';
 
 /**
  * One shard of the URL set (`/sitemap-1.xml`, `/sitemap-2.xml`, ...).
@@ -31,7 +31,8 @@ export const GET: APIRoute = async ({ params, request }) => {
   }
 
   const books = getEnglishBooks((await getBooks()) ?? []);
-  const shards = planSitemap(books);
+  const chapterIdsByBook = hasLocalDataSource ? await getCatalogChapterIds(books) : undefined;
+  const shards = planSitemap(books, chapterIdsByBook);
   const shard = shards[shardIndex - 1];
   if (!shard) return new Response('Not found', { status: 404 });
 

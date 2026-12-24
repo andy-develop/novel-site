@@ -47,6 +47,8 @@ const activeReactions = ref([]);
 let particles = [];
 let ctx = null;
 let animFrame = null;
+let animationEnabled = false;
+let motionQuery = null;
 
 // ---- Reaction pool ----
 const REACTION_POOL = [
@@ -116,20 +118,24 @@ class Particle {
 }
 
 const triggerParticleBurst = (x, y, emoji, count) => {
+  if (!animationEnabled || document.hidden) return;
   for (let i = 0; i < count; i++) {
     particles.push(new Particle(x, y, emoji));
   }
+  scheduleAnimation();
 };
 
 const triggerCritRain = (emoji, count, durationMs) => {
-  if (!canvasRef.value) return;
+  if (!canvasRef.value || !animationEnabled || document.hidden) return;
   const w = canvasRef.value.width;
   const endTime = Date.now() + durationMs;
   const spawn = () => {
+    if (!animationEnabled || document.hidden) return;
     const batch = Math.min(Math.ceil(count / 8), 6);
     for (let i = 0; i < batch; i++) {
       particles.push(new Particle(Math.random() * w, -20, emoji));
     }
+    scheduleAnimation();
     if (Date.now() < endTime && particles.length < 300) {
       setTimeout(spawn, 60);
     }
@@ -138,12 +144,38 @@ const triggerCritRain = (emoji, count, durationMs) => {
 };
 
 const tick = () => {
+  animFrame = null;
+  if (!animationEnabled || document.hidden) return;
   if (!ctx || !canvasRef.value) return;
   ctx.clearRect(0, 0, canvasRef.value.width, canvasRef.value.height);
   particles = particles.filter(p => p.alpha > 0);
   particles.forEach(p => { p.update(); p.draw(ctx); });
-  animFrame = requestAnimationFrame(tick);
+  if (particles.length > 0) animFrame = requestAnimationFrame(tick);
 };
+
+function scheduleAnimation() {
+  if (!animationEnabled || document.hidden || !ctx || !canvasRef.value || !particles.length || animFrame !== null) return;
+  animFrame = requestAnimationFrame(tick);
+}
+
+function handleVisibilityChange() {
+  if (document.hidden && animFrame !== null) {
+    cancelAnimationFrame(animFrame);
+    animFrame = null;
+  } else {
+    scheduleAnimation();
+  }
+}
+
+function handleMotionChange(event) {
+  animationEnabled = !event.matches;
+  if (!animationEnabled && animFrame !== null) {
+    cancelAnimationFrame(animFrame);
+    animFrame = null;
+  } else {
+    scheduleAnimation();
+  }
+}
 
 // ---- Data fetching ----
 const fetchDanmaku = async () => {
@@ -262,15 +294,21 @@ onMounted(async () => {
   await fetchDanmaku();
   handleResize();
   window.addEventListener('resize', handleResize);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  animationEnabled = !motionQuery.matches;
+  motionQuery.addEventListener?.('change', handleMotionChange);
   if (canvasRef.value) {
     ctx = canvasRef.value.getContext('2d');
-    tick();
+    scheduleAnimation();
   }
   mountBubbles();
 });
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  motionQuery?.removeEventListener?.('change', handleMotionChange);
   if (animFrame) cancelAnimationFrame(animFrame);
 });
 
@@ -387,7 +425,7 @@ const submitEmoji = async (idx, emoji, event) => {
   border-radius: 6px;
   font-size: 0.75rem;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: border-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
   border: 1px solid var(--border, rgba(60,50,35,0.07));
   background: transparent;
   color: var(--text-dim, #6e665a);
@@ -425,7 +463,7 @@ const submitEmoji = async (idx, emoji, event) => {
   font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
 }
 .cabin-submit:hover {
   background: var(--gold, #8a8068);

@@ -33,7 +33,7 @@ const jsonLd = {
 };
 ---
 <BaseLayout title="Home" description={description} canonicalUrl={`${origin}/`} jsonLd={jsonLd} ogImage={getDefaultOgImage(origin)}>
-  <SearchIsland client:load />
+  <SearchIsland indexUrl="/search-index.json" client:load />
 
   <!-- Hero marquee — typographic entry, no image -->
   <section class="hero-marquee" aria-label="Site intro">
@@ -72,7 +72,8 @@ const jsonLd = {
     const cloud = document.getElementById('tag-cloud');
     const btn = document.getElementById('tag-toggle-btn');
     if (!cloud || !btn) return;
-    const pills = Array.from(cloud.querySelectorAll('[data-tag-index]'));
+    const toggleButton = btn;
+    const pills = Array.from(cloud.querySelectorAll<HTMLElement>('[data-tag-index]'));
     if (!pills.length) { btn.style.display = 'none'; return; }
     const INITIAL = Number(cloud.dataset.initial ?? 15);
     const BATCH = Number(cloud.dataset.batch ?? 20);
@@ -86,15 +87,15 @@ const jsonLd = {
       });
       const remaining = pills.length - revealed;
       if (remaining <= 0) {
-        btn.style.display = 'none';
+        toggleButton.style.display = 'none';
       } else {
-        btn.style.display = '';
-        btn.innerHTML = '<span class="caret">More (' + remaining + ')</span>';
-        btn.setAttribute('aria-expanded', String(revealed < pills.length));
+        toggleButton.style.display = '';
+        toggleButton.innerHTML = '<span class="caret">More (' + remaining + ')</span>';
+        toggleButton.setAttribute('aria-expanded', String(revealed < pills.length));
       }
     }
 
-    btn.addEventListener('click', () => {
+    toggleButton.addEventListener('click', () => {
       revealed = Math.min(pills.length, revealed + BATCH);
       sync();
     });

@@ -1,0 +1,37 @@
+---
+import BaseLayout from '../../../../layouts/BaseLayout.astro';
+import TagListingPage from '../../../../components/TagListingPage.astro';
+import { getBooks, getEnglishBooks, getBooksByTag, getTagStats, resolveTag } from '../../../../utils/data';
+
+const { tag: slug, page: pageParam } = Astro.params;
+if (!slug) return Astro.redirect('/');
+const page = Number(pageParam);
+if (!Number.isInteger(page) || page < 1) {
+  Astro.response.status = 404;
+}
+if (page === 1) return Astro.redirect(`/tag/${slug}`, 301);
+
+const allBooks = (await getBooks()) ?? [];
+const books = getEnglishBooks(allBooks);
+const tag = resolveTag(books, slug);
+if (!tag) return Astro.redirect('/');
+const tagged = getBooksByTag(books, tag);
+if (!tagged.length) return Astro.redirect('/');
+
+const tagStats = getTagStats(books);
+if (!tagStats.some(stat => stat.tag === tag)) tagStats.unshift({ tag, count: tagged.length });
+const totalPages = Math.ceil(tagged.length / 30);
+const validPage = Number.isInteger(page) && page >= 2 && page <= totalPages;
+if (!validPage) Astro.response.status = 404;
+---
+
+{validPage ? (
+  <TagListingPage tag={tag} tagged={tagged} tagStats={tagStats} page={page} />
+) : (
+  <BaseLayout title="Tag page not found">
+    <main class="reader">
+      <h1>Page not found</h1>
+      <p>This tag page is unavailable. <a href={`/tag/${slug}`}>Return to {tag} novels</a></p>
+    </main>
+  </BaseLayout>
+)}

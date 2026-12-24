@@ -57,6 +57,7 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const DATA_DIR = (globalThis as any).process?.env?.LYRIQ_DATA_DIR || '';
 const DATA_PROXY = (globalThis as any).process?.env?.LYRIQ_DATA_PROXY || '';
 const DATA_PROXY_KEY = (globalThis as any).process?.env?.LYRIQ_DATA_KEY || '';
+export const hasLocalDataSource = Boolean(DATA_DIR);
 
 function dataProxyUrl(key: string): string {
   return `${DATA_PROXY}/data/${key}`;

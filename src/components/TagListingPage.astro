@@ -1,0 +1,119 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import BookCard from './BookCard.astro';
+import type { Book, TagStat } from '../utils/data';
+import { getTagDisplay } from '../utils/data';
+import { buildBreadcrumbList, slugify, truncateDescription } from '../utils/seo';
+
+interface Props {
+  tag: string;
+  tagged: Book[];
+  tagStats: TagStat[];
+  page?: number;
+}
+
+const { tag, tagged, tagStats, page = 1 } = Astro.props;
+const pageSize = 30;
+const totalPages = Math.max(1, Math.ceil(tagged.length / pageSize));
+const pageBooks = tagged.slice((page - 1) * pageSize, page * pageSize);
+const tagSlug = slugify(tag);
+const description = truncateDescription(
+  `Browse ${tagged.length} free ${tag} novels online at Lyriq. Read Dark Academia, Romance, Fantasy, Thriller and more.`,
+  160,
+);
+const origin = Astro.site?.origin ?? Astro.url.origin;
+const baseUrl = `/tag/${tagSlug}`;
+const canonicalUrl = `${origin}${page === 1 ? baseUrl : `${baseUrl}/page/${page}`}`;
+const breadcrumbSchema = buildBreadcrumbList([
+  { name: 'Home', item: `${origin}/` },
+  { name: `${tag} Novels`, item: `${origin}${baseUrl}` },
+]);
+const pageWindow: number[] = [];
+if (totalPages > 1) {
+  const start = Math.max(2, page - 2);
+  const end = Math.min(totalPages - 1, page + 2);
+  if (start > 2) pageWindow.push(-1);
+  for (let number = start; number <= end; number++) pageWindow.push(number);
+  if (end < totalPages - 1) pageWindow.push(-2);
+  pageWindow.unshift(1);
+  pageWindow.push(totalPages);
+}
+function pageUrl(number: number) {
+  return number === 1 ? baseUrl : `${baseUrl}/page/${number}`;
+}
+---
+
+<BaseLayout title={`${getTagDisplay(tag)} Novels${page > 1 ? ` — Page ${page}` : ''}`} description={description} canonicalUrl={canonicalUrl} jsonLd={breadcrumbSchema}>
+  <header>
+    <div class="header-inner"><a href="/" class="logo"><span>L</span>YRIQ</a></div>
+  </header>
+  <nav aria-label="breadcrumb" class="breadcrumb">
+    <ol><li><a href="/">Home</a></li><li><a href={baseUrl}>{getTagDisplay(tag)} Novels</a></li>{page > 1 && <li aria-current="page">Page {page}</li>}</ol>
+  </nav>
+  <div class="tag-header">
+    <h1>{getTagDisplay(tag)}</h1>
+    <span class="tag-count">{tagged.length} {tagged.length === 1 ? 'novel' : 'novels'}{page > 1 ? ` · page ${page} of ${totalPages}` : ''}</span>
+  </div>
+
+  <div class="categories tag-cloud" id="tag-cloud" data-initial="15" data-batch="20">
+    <a href="/" class="cat-btn">All</a>
+    {tagStats.map(({ tag: listedTag, count }, index) => (
+      <a href={`/tag/${slugify(listedTag)}`} class:list={['cat-btn', { active: listedTag === tag }]} data-tag-index={index}>{getTagDisplay(listedTag)} <span class="cat-count">({count})</span></a>
+    ))}
+    <button type="button" class="cat-btn cat-toggle-btn" id="tag-toggle-btn" aria-expanded="false" aria-label="Show more tags"><span class="caret">More</span></button>
+  </div>
+
+  <div class="grid">
+    {pageBooks.map((book, index) => <BookCard book={book} index={index} />)}
+  </div>
+
+  {totalPages > 1 && (
+    <nav class="pagination" aria-label={`${getTagDisplay(tag)} pages`}>
+      <a href={page > 1 ? pageUrl(page - 1) : undefined} class:list={['page-btn', { disabled: page === 1 }]} aria-disabled={page === 1}>‹ Prev</a>
+      {pageWindow.map(number => number < 0
+        ? <span class="page-ellipsis" aria-hidden="true">…</span>
+        : <a href={pageUrl(number)} aria-current={number === page ? 'page' : undefined} class:list={['page-num', { active: number === page }]}>{number}</a>
+      )}
+      <a href={page < totalPages ? pageUrl(page + 1) : undefined} class:list={['page-btn', { disabled: page === totalPages }]} aria-disabled={page === totalPages}>Next ›</a>
+    </nav>
+  )}
+</BaseLayout>
+
+<style>
+  .tag-header { display:flex; align-items:baseline; gap:12px; margin-bottom:16px; max-width:1100px; margin-left:auto; margin-right:auto; padding:var(--space-lg) var(--space-lg) var(--space-sm); }
+  .tag-header h1 { font-family:var(--font-display); font-size:1.8rem; color:var(--gold); font-weight:400; }
+  .tag-count { font-family:var(--font-ui); font-size:0.85rem; color:var(--text-dim); }
+  .breadcrumb { font-family:var(--font-ui); font-size:0.78rem; color:var(--text-dim); max-width:1100px; margin:0 auto; padding:12px 20px 0; }
+  .breadcrumb ol { list-style:none; display:flex; flex-wrap:wrap; gap:6px; }
+  .breadcrumb li:not(:last-child)::after { content:'/'; margin-left:6px; color:var(--text-dim); }
+  .breadcrumb a { color:var(--text-dim); text-decoration:none; }
+  .breadcrumb a:hover { color:var(--gold); }
+  .breadcrumb li[aria-current="page"] { color:var(--text); }
+  .cat-count { font-size:0.75em; opacity:0.7; margin-left:2px; }
+</style>
+
+<script>
+  const cloud = document.getElementById('tag-cloud');
+  const btn = document.getElementById('tag-toggle-btn');
+  if (cloud && btn) {
+    const pills = Array.from(cloud.querySelectorAll<HTMLElement>('[data-tag-index]'));
+    const INITIAL = Number(cloud.dataset.initial ?? 15);
+    const BATCH = Number(cloud.dataset.batch ?? 20);
+    let revealed = Math.min(pills.length, INITIAL);
+    const sync = () => {
+      pills.forEach((pill, index) => {
+        pill.style.display = pill.classList.contains('active') || index < revealed ? '' : 'none';
+      });
+      const remaining = pills.length - revealed;
+      btn.style.display = remaining > 0 ? '' : 'none';
+      btn.setAttribute('aria-expanded', String(remaining > 0));
+      const label = btn.querySelector('.caret');
+      if (label) label.textContent = remaining > 0 ? `More (${remaining})` : 'More';
+    };
+    btn.addEventListener('click', () => {
+      revealed = Math.min(pills.length, revealed + BATCH);
+      sync();
+    });
+    sync();
+  }
+</script>
