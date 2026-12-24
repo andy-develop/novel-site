@@ -2,9 +2,9 @@ name = "novel-publisher-33"
 main = "index.js"
 compatibility_date = "2024-12-01"
 
+# PUBLISH_KEY is not stored here. Each CI run generates an ephemeral key and
+# passes it with `wrangler deploy --var PUBLISH_KEY:<value>`; the worker is
+# deleted when the run ends (see .github/workflows/bake-static.yml).
 [[r2_buckets]]
 binding = "R2_BUCKET"
 bucket_name = "novel-data"
-
-[vars]
-PUBLISH_KEY = "waf-pvk9d3rt"
